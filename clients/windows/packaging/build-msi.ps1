@@ -13,8 +13,9 @@
      signer (the PSF, or Microsoft for the two Visual C++ runtime DLLs).
   3. The brain's dependencies from the hash lock scripts\brain-lock-windows.txt
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
-     the brain built offline from this checkout, by a host Python of the same
-     minor version (the embeddable one has no pip).
+     the brain built offline from this checkout, by a host Python 3.12 or of
+     the embeddable one's minor version (the embeddable one has no pip). pip
+     is told to pick the wheels for the embeddable Python, not for the host.
   4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
 
   It builds a file. It does not sign, upload or publish anything. It prints
@@ -31,7 +32,7 @@ param(
   # one python.org lists for python-<version>-embed-amd64.zip.
   [ValidatePattern('^3\.\d+\.\d+$')] [string] $PythonVersion = "3.13.17",
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
-  # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
+  # A full Python that runs pip: 3.12, or the embeddable one's major.minor.
   [string] $HostPython = "python",
   [string] $Version = "0.3.1",
   [string] $WixVersion = "5.0.2"
@@ -147,7 +148,12 @@ Write-Host "3/4 brain and its hash-locked dependencies (wheels only)"
 $Want = ($PythonVersion -split '\.')[0..1] -join '.'
 $HostMinor = (& $HostPython -c "import sys; print('%d.%d' % sys.version_info[:2])").Trim()
 if ($LASTEXITCODE -ne 0) { throw "cannot run the host Python '$HostPython'" }
-if ($HostMinor -ne $Want) { throw "the host Python is $HostMinor; it must be $Want, like the embeddable Python" }
+$HostAllowed = @("3.12", $Want) | Select-Object -Unique
+if ($HostAllowed -notcontains $HostMinor) { throw "the host Python is $HostMinor; it must be one of: $($HostAllowed -join ', ')" }
+# What ships runs on the embeddable Python, so its wheels are chosen for that
+# interpreter whatever the host is. The build venv below stays a host one.
+$Abi = "cp" + $Want.Replace(".", "")
+$ForEmbedded = @("--platform", "win_amd64", "--python-version", $Want, "--implementation", "cp", "--abi", $Abi)
 # As the macOS DMG build does (scripts/dmg_brain.py): every dependency is an
 # exact pin in pyproject.toml, installed from scripts/brain-lock-windows.txt
 # with --require-hashes --no-deps from PyPI only, with no pip config file and
@@ -176,12 +182,22 @@ if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels into t
 & $Pip -I -m pip check
 if ($LASTEXITCODE -ne 0) { throw "the locked wheels do not satisfy each other's requirements" }
 $Report = Join-Path $Out "pip-report.json"
-& $Pip @Common @Locked --target $SitePackages --report $Report
+& $Pip @Common @Locked --target $SitePackages --report $Report @ForEmbedded
 if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels" }
 & $HostPython -I $LockTool check-report --target windows --report $Report
 if ($LASTEXITCODE -ne 0) { throw "pip installed something that is not an exact pin" }
-& $Pip @Common --target $SitePackages --no-build-isolation --no-index $Root
+& $Pip @Common --target $SitePackages --no-build-isolation --no-index $Root @ForEmbedded
 if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
+# No extension module built for another CPython (abi3 ones carry no such tag).
+$Foreign = @(Get-ChildItem -LiteralPath $SitePackages -Recurse -File -Filter "*.pyd" |
+  Where-Object { $_.Name -like "*.cp3*" -and $_.Name -notlike "*.$Abi-*" })
+if ($Foreign.Count -gt 0) { throw "extension modules for another Python: $(($Foreign | ForEach-Object Name) -join ', ')" }
+# `pip check` again, run by the embeddable Python over what ships: the build
+# venv's check only proves the host's set. pip itself is borrowed from the venv,
+# last on sys.path.
+$BorrowedPip = Join-Path $BuildVenv "Lib\site-packages"
+& $Python -I -B -c "import sys; sys.path.append(sys.argv[1]); from pip._internal.cli.main import main; sys.exit(main(['--disable-pip-version-check', 'check']))" $BorrowedPip
+if ($LASTEXITCODE -ne 0) { throw "the shipped wheels do not satisfy each other's requirements" }
 Remove-Item -LiteralPath $BuildVenv -Recurse -Force
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);

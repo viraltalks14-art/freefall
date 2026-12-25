@@ -6,11 +6,17 @@ python-build-standalone CPython were blocked, so the brain could not start.
 The build script now pins the python.org embed-amd64 zip by version and
 SHA-256, checks every python.org binary's Authenticode signature, and the CI
 and release jobs provide a host Python of the same minor version for pip.
+The script also accepts a 3.12 host (the windows-msi workflow uses one), and
+tells pip to choose wheels for the embedded Python.
 These checks read the files only; the MSI itself is built on Windows in CI.
 """
 
+import hashlib
+import os
 import re
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -100,7 +106,51 @@ def test_dependencies_install_from_the_windows_hash_lock():
 def test_site_packages_is_on_the_embeddable_path_and_pip_runs_on_a_matching_host():
     # The ._pth file is the whole sys.path of an embeddable Python.
     assert '"Lib\\site-packages", "import site"' in SCRIPT
-    assert "it must be $Want, like the embeddable Python" in SCRIPT
+    assert '$HostAllowed = @("3.12", $Want) | Select-Object -Unique' in SCRIPT
+    assert "if ($HostAllowed -notcontains $HostMinor) { throw" in SCRIPT
+
+
+def test_a_312_host_ships_wheels_for_the_embedded_313():
+    assert default("PythonVersion").startswith("3.13.")
+    workflow = (ROOT / ".github/workflows/windows-msi.yml").read_text(encoding="utf-8")
+    assert 'python-version: "3.12"' in workflow and "build-msi.ps1 -HostPython python" in workflow
+    assert "--report $Report @ForEmbedded" in SCRIPT
+    assert "--no-index $Root @ForEmbedded" in SCRIPT
+    # What ships is checked again by the embedded interpreter.
+    assert "& $Python -I -B -c \"import sys; sys.path.append(sys.argv[1]); from pip._internal" in SCRIPT
+    assert "& $Pip -I -m pip check" in SCRIPT
+
+
+def fake_wheel(folder, python):
+    tag = f"cp{python}-cp{python}-win_amd64"
+    path = folder / f"demo-1.0-{tag}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"demo_cp{python}.py", "")
+        z.writestr("demo-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n")
+        z.writestr("demo-1.0.dist-info/WHEEL", f"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {tag}\n")
+        z.writestr("demo-1.0.dist-info/RECORD", "")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_pip_with_the_script_flags_takes_the_313_wheel_from_the_hash_lock(tmp_path):
+    """Real pip, offline, with the script's own flags, on whatever host runs the tests."""
+    pytest.importorskip("pip")
+    flags = re.search(r"\$ForEmbedded = @\((.*?)\)\n", SCRIPT).group(1)
+    want = ".".join(default("PythonVersion").split(".")[:2])
+    values = {"$Want": want, "$Abi": "cp" + want.replace(".", "")}
+    args = [values.get(a.strip(), a.strip().strip('"')) for a in flags.split(",")]
+    hashes = [fake_wheel(tmp_path, v) for v in ("312", "313")]
+    lock = tmp_path / "lock.txt"
+    lock.write_text("demo==1.0 " + " ".join(f"--hash=sha256:{h}" for h in hashes) + "\n")
+    target = tmp_path / "site"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PIP_")} | {"PIP_CONFIG_FILE": os.devnull}
+    subprocess.run(
+        [sys.executable, "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--no-deps",
+         "--require-hashes", "--only-binary", ":all:", "--no-index", "--find-links", str(tmp_path),
+         "-r", str(lock), "--target", str(target), *args],
+        check=True, env=env,
+    )  # fmt: skip
+    assert (target / "demo_cp313.py").is_file() and not (target / "demo_cp312.py").exists()
 
 
 def test_the_brain_starts_isolated():

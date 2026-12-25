@@ -86,6 +86,21 @@ impl Gate {
         std::fs::write(path, text).map_err(|e| format!("cannot keep the consent in {}: {e}", path.display()))
     }
 
+    /// The Drive consent: the user types `DRIVE`, on every run. `--yes` and the
+    /// kept recipients never stand in for it, and nothing is remembered.
+    pub fn confirm_drive(&mut self, output: &mut dyn FnMut(String), idle: &mut dyn FnMut()) -> Result<(), String> {
+        let question = "Drive mode: Freefall will move your real mouse and type on your real keyboard. \
+                        Press Esc twice to stop. Type DRIVE and press Enter to allow it for this run: ";
+        match (self.ask)(question, idle) {
+            Some(answer) if answer.trim() == "DRIVE" => {
+                output("consent: Drive allowed for this run".into());
+                Ok(())
+            }
+            Some(_) => Err("drive not allowed: you did not type DRIVE".into()),
+            None => Err("drive not allowed: no terminal to type DRIVE in".into()),
+        }
+    }
+
     /// Ok once the user accepted every name in `recipients` (now or on an
     /// earlier run); an error, and no frame, otherwise. `output` gets the
     /// line that says which way it went. `idle` runs while the question waits
@@ -226,6 +241,15 @@ fn wait_for_answer(rx: &std::sync::mpsc::Receiver<Option<String>>, idle: &mut dy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_needs_the_exact_word_even_with_yes() {
+        for (answer, ok) in [(Some("DRIVE\r\n"), true), (Some("drive"), false), (Some(""), false), (None, false)] {
+            let answer = answer.map(str::to_string);
+            let mut gate = Gate::new(None, true, Box::new(move |_, _| answer.clone()));
+            assert_eq!(gate.confirm_drive(&mut |_| {}, &mut || {}).is_ok(), ok);
+        }
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 

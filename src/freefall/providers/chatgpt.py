@@ -39,14 +39,17 @@ import asyncio
 import atexit
 import json
 import os
+import platform
 import re
 import subprocess
+import sys
 from collections import deque
-from glob import glob
+from glob import escape, glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from . import win_trust
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
@@ -166,6 +169,8 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+if sys.platform == "win32":
+    _SYSTEM_PATH = [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")]
 
 
 def _candidate_dirs(home: Path) -> list[str]:
@@ -181,12 +186,40 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".cargo/bin"),
     ]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    if sys.platform == "win32":
+        local, roaming = os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA")
+        program_files = os.environ.get("ProgramFiles")
+        roots = [os.path.join(roaming, "npm")] if roaming else []
+        roots += [os.path.join(program_files, "nodejs")] if program_files else []
+        dirs = _npm_codex_dirs(roots) + dirs
+        if local:
+            dirs.insert(0, os.path.join(local, "Programs", "OpenAI", "Codex", "bin"))
     return dirs
+
+
+def _npm_codex_dirs(roots: list[str], machine: str | None = None) -> list[str]:
+    """Folders holding the native codex.exe of a global `npm install` under each
+    npm prefix. The `codex.cmd` shim is never run: cmd.exe would reparse the
+    arguments."""
+    arm = (machine or platform.machine()).lower() in ("arm64", "aarch64")
+    triple = f"{'aarch64' if arm else 'x86_64'}-pc-windows-msvc"
+    found: list[str] = []
+    for root in roots:
+        modules = os.path.join(escape(root), "node_modules", "@openai")
+        for package in (
+            os.path.join("codex", "node_modules", "@openai", "codex-win32-*"),
+            "codex-win32-*",
+            "codex",
+        ):
+            for sub in ("bin", "codex"):
+                pattern = os.path.join(modules, package, "vendor", triple, sub, "codex.exe")
+                found += [os.path.dirname(p) for p in sorted(glob(pattern))]
+    return list(dict.fromkeys(found))
 
 
 def ownership_issue() -> str | None:
     """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    if not hasattr(os, "getuid") and sys.platform != "win32":
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -199,6 +232,8 @@ def _safe_owner(path: Path) -> bool:
     if ownership_issue():
         return False
     try:
+        if sys.platform == "win32":
+            return win_trust.path_trusted(str(path))
         st = path.stat()
     except OSError:
         return False
@@ -218,6 +253,8 @@ def trusted_executable(path: str | Path) -> str | None:
         real = p.resolve(strict=True)
     except (OSError, RuntimeError):
         return None
+    if sys.platform == "win32" and real.suffix.lower() != ".exe":
+        return None  # no .cmd, .bat or .ps1
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
@@ -256,11 +293,15 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+    folders = _candidate_dirs(home or Path.home())
+    on_path = _path_dirs(env)
+    if sys.platform == "win32":  # any other npm prefix: its codex.cmd is on PATH
+        folders += _npm_codex_dirs([d for d in on_path if os.path.isfile(os.path.join(d, "codex.cmd"))])
+    for folder in [*folders, *on_path]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, "codex.exe" if sys.platform == "win32" else "codex"))
         if found:
             return found
     return None
@@ -291,12 +332,21 @@ _ENV_KEEP = {
 }
 
 
+# What a Windows process needs to start, find the Codex sign-in and reach the network.
+_WINDOWS_ENV_KEEP = {
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP", "USERNAME", "PATHEXT",
+}  # fmt: skip
+
+
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
     """A trimmed environment for Codex. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if sys.platform == "win32":
+        out.update({k: v for k, v in env.items() if k.upper() in _WINDOWS_ENV_KEEP})
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
@@ -319,6 +369,8 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),

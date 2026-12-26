@@ -151,6 +151,11 @@ def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
             if node.func.attr == "emit" and node.args:
+                # Latency telemetry (timings.emit) is written to stderr, not
+                # sent over the brain-to-client WebSocket protocol.
+                receiver = node.func.value
+                if isinstance(receiver, ast.Name) and receiver.id == "timings":
+                    continue
                 kind = _const(node.args[0])
             elif node.func.attr == "request" and len(node.args) >= 2:
                 kind = _const(node.args[1])

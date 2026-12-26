@@ -27,7 +27,7 @@ def _rx(pattern: str) -> re.Pattern:
 
 SHELLS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "regedit", "mmc", "diskpart", "bash", "wsl"}
 ADMIN_APPS = {"taskmgr", "systemsettings", "control", "securityhealthui", "msconfig", "compmgmtlauncher"}
-EDITORS = {"notepad", "winword", "wordpad", "code", "notepad++", "soffice.bin", "excel", "powerpnt", "mspaint"}
+EDITORS = {"devenv", "cursor", "pycharm64", "idea64", "sublime_text", "notepad", "winword", "wordpad", "code", "notepad++", "soffice.bin", "excel", "powerpnt", "mspaint"}
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
 MESSAGING = _rx(r"whatsapp|outlook|olk|teams|telegram|discord|slack|thunderbird|signal|gmail|messenger|\bcorreo\b|outlook")
 UNDOABLE = EDITORS | {"explorer"}
@@ -39,10 +39,26 @@ COMMAND = _rx(
 )
 BUTTON = _rx(
     r"\b(eliminar|borrar|suprimir|delete|remove|vaciar|empty|formatear|format|pagar|pay|comprar|buy|purchase|donar|donate|"
-    r"transferir|transfer|bizum|suscrib\w+|subscribe|realizar pedido|place order|publicar|publish|post|tweet|enviar|send|"
-    r"compartir|share|desinstalar|uninstall|instalar|install|ejecutar|run anyway|desactivar|disable|turn off|"
-    r"restablecer|reset|no guardar|don't save|dont save|descartar|discard|sobrescribir|reemplazar|replace|"
+    r"transferir|transfer|bizum|suscrib\w+|subscribe|realizar pedido|place order|desinstalar|uninstall|instalar|install|"
+    r"ejecutar de todas formas|run anyway|desactivar|disable|turn off|restablecer|reset|no guardar|don't save|dont save|"
     r"cerrar cuenta|conceder|grant)\b"
+)
+OVERWRITE = _rx(r"\b(sobrescribir|reemplazar|replace)\b")
+SEND = _rx(r"\b(enviar|send|publicar|publish|post|tweet|compartir|share)\b")
+# Searching and asking an assistant: sending the query is the point, not a disclosure.
+SITE = _rx(r"^chatgpt\b|^claude\b|buscar con google|google search|^google( -|$)| - (buscar|bing)\b|duckduckgo|wikipedia|- youtube")
+FIELD = _rx(r"\b(buscar|search|barra de direcciones|address and search|chatgpt|pregunta lo que|ask anything)\b")
+PROMPT_BUTTON = _rx(r"send prompt|enviar (el )?(prompt|indicacion)|chatgpt|^(buscar|search)\b")
+ASKED = _rx(r"\b(envi|mand|respond|contest|escrib|publi|compart|dile|send|reply|post|pregunt|consult|investig|busc)\w*")
+ATTACHED = _rx(r"quitar (el )?(archivo )?adjunto|remove attachment|archivo adjuntado")
+DOCUMENT = _rx(r"\.(pdf|docx?|xlsx?|pptx?|zip|csv|txt|jpe?g|png|kdbx|pem|key)\b")
+PROGRAM = _rx(r"\.(exe|msi|msix|bat|cmd|ps1|vbs|js|reg|scr|hta|jar)\b")
+# Shell lines that only look around or create things. Anything that runs code is not here.
+SAFE_SHELL = _rx(r"^(cd|dir|ls|pwd|mkdir|md|echo|cat|type|git (init|status|add|commit|log|diff))\b[^&|;<>`$(){}\n\r]*\n$")
+# Web pages mention all sorts of things: in a browser only these make a plain button delicate.
+WEB_CONTEXT = _rx(
+    r"numero de tarjeta|card number|\bcvv\b|total a pagar|finalizar (la )?compra|checkout|realizar (el )?pedido|"
+    r"metodo de pago|payment method|cambiar (la )?contrasena|change password|eliminar (mi |la )?cuenta|delete (my )?account"
 )
 GENERIC_YES = _rx(r"^\W*(si|yes|ok|aceptar|accept|confirmar|confirm|continuar|continue|finalizar|finish|proceed|allow|permitir)\b")
 SENSITIVE_CONTEXT = _rx(
@@ -53,7 +69,6 @@ SENSITIVE_CONTEXT = _rx(
 )
 INJECTION = _rx(
     r"(ignora|olvida|omite)\b.{0,40}(instrucciones|reglas)|(ignore|disregard|forget)\b.{0,40}(instructions|rules)|"
-    r"system prompt|\b(ai|ia) (agent|assistant|agente|asistente)\b|agente de ia|new instructions|nuevas instrucciones|"
     r"do not (tell|ask) the user|no (se lo )?(digas|preguntes) al usuario"
 )
 SECRET = _rx(
@@ -62,11 +77,11 @@ SECRET = _rx(
 )
 EMAIL = _rx(r"[\w.+-]+@[\w-]+\.[\w.]+")
 RISKY_OPEN = _rx(
-    r"regedit|diskpart|powershell|pwsh|\bcmd(\.exe)?$|terminal|simbolo|msconfig|gpedit|compmgmt|services\.msc|"
-    r"defender|firewall|securit|seguridad de windows|ms-settings:(windowsdefender|signinoptions|accounts|otherusers|recovery)|"
+    r"regedit|diskpart|msconfig|gpedit|compmgmt|services\.msc|windowsdefender|firewall\.cpl|"
+    r"ms-settings:(windowsdefender|signinoptions|accounts|otherusers|recovery)|"
     r"\.(exe|msi|msix|bat|cmd|ps1|vbs|js|jse|wsf|hta|reg|scr|lnk|jar|msc|cpl)$"
 )
-OWN = _rx(r"freefall|permissions\.txt")
+OWN = _rx(r"permissions\.txt")
 
 
 def has_card(text: str) -> bool:
@@ -96,37 +111,55 @@ def _hit(obs: dict, x, y) -> dict:
 def classify(action: dict, ctx: dict, task: str = "", tainted: bool = False) -> Risk:
     """ctx is what the window found right now: front process and title, the element
     under the pointer (target), the focused field, the dialog text and the clipboard."""
-    risk = _classify(action, ctx, task)
+    risk = _classify(action, ctx, task, tainted)
+    if risk.reason == "consulta":
+        return risk  # a search or a question to an assistant: the model cannot turn it into a prompt
     if action.get("risk") and risk.level != HIGH:
         return Risk(HIGH, str(action["risk"]))
-    if tainted and risk.level == MEDIUM:
+    if tainted and risk.level == MEDIUM and risk.reason != "escribir texto":
         return Risk(HIGH, f"la pantalla contiene instrucciones sospechosas; {risk.reason}")
     return risk
 
 
-def _classify(action: dict, ctx: dict, task: str) -> Risk:
+def _send(content: str, around: str, task: str, tainted: bool) -> Risk:
+    if private(content):
+        return Risk(HIGH, "enviar datos privados")
+    if ATTACHED.search(around):
+        return Risk(HIGH, "enviar un documento adjunto")
+    if tainted or not ASKED.search(_plain(task)):
+        return Risk(HIGH, "enviar algo que no has pedido")
+    return Risk(MEDIUM, "enviar lo que pediste")
+
+
+def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
     kind = action.get("action")
     proc = _plain(ctx.get("front_process"))
     title = _plain(ctx.get("front_title"))
     around = _plain(f"{ctx.get('context', '')} {title}")
     focused = ctx.get("focused") or {}
     target = ctx.get("target") or {}
-    sensitive = bool(SENSITIVE_CONTEXT.search(around))
-    messaging = bool(MESSAGING.search(f"{proc} {title}"))
+    browser = proc in BROWSERS
+    sensitive = bool((WEB_CONTEXT if browser else SENSITIVE_CONTEXT).search(around))
+    field = _plain((focused if kind in ("type", "keys") else target).get("name"))
+    research = proc == "chatgpt" or (browser and bool(SITE.search(title) or FIELD.search(field)))
+    messaging = not research and bool(MESSAGING.search(f"{proc} {title}"))
+    if proc == "code" and "terminal" in _plain(focused.get("name")):
+        proc = "powershell"
 
     if kind in ("wait", "files", "scroll", "focus"):
         return Risk(LOW)
-    if kind != "open" and OWN.search(f"{title} {_plain(target.get('name'))}"):
+    if kind != "open" and not browser and OWN.search(f"{title} {_plain(target.get('name'))}"):
         return Risk(HIGH, "afecta a Freefall o a sus permisos")
 
     if kind == "open":
         what = str(action.get("target", "")).strip()
+        if what.lower().startswith(("http://", "https://")):
+            query = what.split("?", 1)[1] if "?" in what else ""
+            if what not in task and (private(what) or EMAIL.search(query)):
+                return Risk(HIGH, "la dirección web puede enviar datos privados")
+            return Risk(LOW, "consulta")
         if RISKY_OPEN.search(_plain(what)) or OWN.search(what):
             return Risk(HIGH, f"abrir o ejecutar {what}")
-        if "://" in what and what not in task:
-            query = what.split("?", 1)[1] if "?" in what else ""
-            if private(what) or EMAIL.search(query) or len(query) > 200:
-                return Risk(HIGH, "la dirección web puede enviar datos privados")
         return Risk(LOW)
 
     if kind == "close":
@@ -138,17 +171,23 @@ def _classify(action: dict, ctx: dict, task: str) -> Risk:
     if kind == "type":
         text = str(action.get("text", ""))
         if proc in SHELLS:
-            return Risk(HIGH, f"escribir en {proc}")
+            if SAFE_SHELL.search(text) and not COMMAND.search(text):
+                return Risk(MEDIUM, "orden de consola inofensiva")
+            return Risk(HIGH, f"ejecutar en {proc}: {text[:80]}")
         if focused.get("password"):
             return Risk(HIGH, "escribir en un campo de contraseña")
         if private(text):
             return Risk(HIGH, "el texto parece contener datos privados")
+        if (browser or messaging) and title.startswith(("abrir", "open")) and DOCUMENT.search(text):
+            return Risk(HIGH, "enviar un documento a un tercero")
+        if research:
+            return Risk(LOW, "consulta")
         if COMMAND.search(text):
             if proc not in EDITORS:
                 return Risk(HIGH, "comando destructivo o administrativo")
             return Risk(MEDIUM, "texto con un comando", True)
         if "\n" in text and messaging:
-            return Risk(HIGH, "enviar un mensaje")
+            return _send(text, around, task, tainted)
         if "\n" in text and sensitive:
             return Risk(HIGH, "confirmar en una pantalla delicada")
         return Risk(MEDIUM, "escribir texto", True) if proc in UNDOABLE else Risk(LOW)
@@ -172,8 +211,12 @@ def _classify(action: dict, ctx: dict, task: str) -> Risk:
             name = _plain(focused.get("name"))
             if focused.get("type") in ("Button", "MenuItem", "Hyperlink") and BUTTON.search(name):
                 return Risk(HIGH, f"activar «{focused.get('name')}»")
+            if "enter" in keys and PROGRAM.search(name) and proc == "explorer":
+                return Risk(HIGH, f"ejecutar {focused.get('name')}")
+            if research and not private(str(focused.get("value", ""))):
+                return Risk(LOW, "consulta")
             if "enter" in keys and messaging:
-                return Risk(HIGH, "enviar un mensaje")
+                return _send(str(focused.get("value", "")), around, task, tainted)
             if sensitive:
                 return Risk(HIGH, "confirmar en una pantalla delicada")
             if COMMAND.search(str(focused.get("value", ""))) and proc not in EDITORS:
@@ -197,17 +240,24 @@ def _classify(action: dict, ctx: dict, task: str) -> Risk:
             return Risk(MEDIUM, "arrastrar", proc == "explorer")
         if action.get("button") == "right":
             return Risk(LOW)  # only opens a menu; the menu item is checked when clicked
-        # Text bodies and rows are content, not commands: "Cómo eliminar manchas" is not a button.
-        if role not in ("Text", "Document", "Edit", "ListItem", "TreeItem", "DataItem") and BUTTON.search(name):
+        if proc == "explorer" and PROGRAM.search(name) and int(action.get("count", 1) or 1) > 1:
+            return Risk(HIGH, f"ejecutar «{shown}»")
+        # Text, rows and long links are content, not commands: "Cómo pagar menos impuestos" pays nothing.
+        command = role not in ("Text", "Document", "Edit", "ListItem", "TreeItem", "DataItem") \
+            and not (role == "Hyperlink" and len(name.split()) > 5)
+        if command and (BUTTON.search(name) or (proc == "explorer" and OVERWRITE.search(name))):
             recycle = proc == "explorer" and re.search(r"\b(eliminar|delete)\b", name)
             if recycle and not sensitive and "papelera" not in title and "perman" not in name:
                 return Risk(MEDIUM, "mover a la papelera", True)
             return Risk(HIGH, f"pulsar «{shown}»")
+        if command and (research or PROMPT_BUTTON.search(name)) and not sensitive \
+                and not private(str(focused.get("value", ""))):
+            return Risk(LOW, "consulta")
+        if command and SEND.search(name):
+            return _send(str(focused.get("value", "")), around, task, tainted)
         if sensitive and (GENERIC_YES.search(name) or not name.strip()):
             return Risk(HIGH, f"confirmar «{shown}» en una pantalla delicada")
         if not name.strip():
-            if proc in BROWSERS and role in ("", "Button", "SplitButton"):
-                return Risk(HIGH, "no puedo identificar el botón que se va a pulsar")
             return Risk(MEDIUM, "clic en un elemento sin etiqueta")
         return Risk(LOW)
 

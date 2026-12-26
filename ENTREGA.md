@@ -1,4 +1,4 @@
-# Informe de entrega (revisión 4: agente de escritorio)
+# Informe de entrega (revisión 5: agente de escritorio)
 
 **Nada de esto se ha ejecutado en Windows.** El MSI se genera con Actions > windows-msi > Run workflow.
 
@@ -23,3 +23,14 @@
 - Pendientes en CI (`Freefall.exe --selftest`): Bloc de notas, escritura verificada, Chrome, cambio de ventana,
   captura, inspección de elementos, Detener y permisos.
 - Solo en tu PC (requiere `codex login`): lenguaje natural con faltas, tareas entre apps, confirmaciones.
+
+## Revisión 5: menos confirmaciones
+Buscar, navegar y preguntar a ChatGPT ya no piden confirmación. Los mensajes que tú pidas enviar salen solos
+si no llevan datos privados ni adjuntos. En consola solo pasan solas órdenes de consulta o creación
+(`cd`, `dir`, `mkdir`, `git status`...); ejecutar código sigue preguntando.
+
+## Voz
+- Botón «Mantén (F9)», modo «Conversación», respuesta hablada, interrupción hablando o con Detener / Ctrl+Alt+Q.
+- Reconocimiento y voz de Windows (System.Speech), en tu PC y sin coste. Requiere la voz en español instalada.
+- **No compilado ni probado en Windows** (sin compilador C# aquí). Solo se probó el agente; `--voicetest` corre en CI.
+- La precisión del dictado de Windows es modesta con habla coloquial. Con altavoces puede haber eco: mejor auriculares.

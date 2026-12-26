@@ -101,7 +101,7 @@ def test_levels():
 
 
 def test_admin_and_private_data_are_protected():
-    for action in ({"action": "open", "target": "regedit"}, {"action": "open", "target": "powershell"},
+    for action in ({"action": "open", "target": "regedit"}, {"action": "open", "target": "diskpart"},
                    {"action": "open", "target": r"C:\Users\a\Downloads\setup.exe"},
                    {"action": "open", "target": "ms-settings:windowsdefender"},
                    {"action": "open", "target": "https://x.test/?d=a@b.com"},
@@ -114,8 +114,9 @@ def test_admin_and_private_data_are_protected():
 def test_coordinate_clicks_cannot_skip_the_rules():
     click = {"action": "click", "x": 640, "y": 400, "risk": ""}
     assert level(click, browser(name="Pagar 30 €", type="Button")) == "alto"
-    assert level(click, browser(name="", type="Button")) == "alto"
-    assert level(click, browser()) == "alto"
+    pay = {"context": "Total a pagar"}
+    assert level(click, {**browser(name="", type="Button"), **pay}) == "alto"
+    assert level(click, {**browser(), **pay}) == "alto"
     assert level(click, {**browser(name="Aceptar", type="Button"), "context": "Número de tarjeta CVV"}) == "alto"
     assert level(click, browser(name="", type="Group", id="buy_now")) == "alto"
 
@@ -161,3 +162,47 @@ def test_stop_ends_the_task_at_once():
 
         assert asyncio.run(Agent(model, window).run("escribe"))[0] == "Detenido"
         assert sent[-1]["type"] == stage and len(acts(sent)) <= 1
+
+
+def test_research_never_asks():
+    chat = {"front_process": "chrome", "front_title": "ChatGPT - Google Chrome", "context": "firewall formatear"}
+    composer = {**chat, "focused": {"name": "Pregunta lo que quieras", "type": "Edit", "value": "como usar rmdir"}}
+    other = {"front_process": "chrome", "front_title": "Plan de viaje - Google Chrome"}
+    cases = [
+        ({"action": "open", "target": "https://www.google.com/search?q=desactivar+firewall+powershell"}, {}),
+        ({"action": "type", "text": "como borrar con del /s\n", "risk": "envia informacion"}, composer),
+        ({"action": "keys", "combo": "enter", "risk": "envia"}, composer),
+        ({"action": "click", "x": 1, "y": 1}, {**chat, "target": {"name": "Send prompt", "type": "Button"}}),
+        ({"action": "click", "x": 1, "y": 1}, {**other, "target": {"name": "Enviar mensaje", "type": "Button"}}),
+        ({"action": "click", "x": 1, "y": 1}, {**other, "target": {"name": "Guia para comprar un piso sin pagar de mas", "type": "Hyperlink"}}),
+        ({"action": "click", "x": 1, "y": 1}, {**other, "target": {"name": "", "type": "Button"}}),
+        ({"action": "open", "target": "powershell"}, {}),
+        ({"action": "type", "text": "mkdir proyecto\n"}, {"front_process": "powershell"}),
+        ({"action": "type", "text": "def f():\n    pass\n"}, {"front_process": "code"}),
+    ]
+    for action, ctx in cases:
+        assert level(action, ctx, task="investiga esto") != "alto", (action, ctx)
+
+
+def test_dangerous_effects_still_ask():
+    chat = {"front_process": "chrome", "front_title": "ChatGPT"}
+    mail = {"front_process": "chrome", "front_title": "Gmail", "target": {"name": "Enviar", "type": "Button"}}
+    click = {"action": "click", "x": 1, "y": 1}
+    assert level({"action": "type", "text": "password: hunter2"}, chat) == "alto"
+    assert level(click, mail, task="abre el correo") == "alto"
+    assert level(click, mail, task="envia el correo") == "medio"
+    assert level(click, mail, task="envia el correo", tainted=True) == "alto"
+    assert level(click, {**mail, "context": "Quitar archivo adjunto"}, task="envia el correo") == "alto"
+    assert level(click, {**chat, "target": {"name": "Comprar Plus", "type": "Button"}}) == "alto"
+    for text in ("rm -rf x\n", "python x.py\n", "mkdir a & format c:\n", "echo a > f\n"):
+        assert level({"action": "type", "text": text}, {"front_process": "powershell"}) == "alto", text
+
+
+def test_voice_note_reaches_model_but_history_keeps_the_words(tmp_path):
+    model = Model([{"action": "reply", "text": "vale"}])
+    async def window(m):
+        return {"ok": True}
+
+    asyncio.run(Agent(model, window, tmp_path / "h.jsonl").run("oye abre eso", True))
+    assert "Dictada por voz" in model.seen[0][1].content
+    assert json.loads((tmp_path / "h.jsonl").read_text("utf-8"))["user"] == "oye abre eso"

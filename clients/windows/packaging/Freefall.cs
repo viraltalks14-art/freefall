@@ -31,7 +31,7 @@ static class Native {
   [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public Union u; }
 }
 
-class App : Form {
+partial class App : Form {
   static readonly string Here = AppDomain.CurrentDomain.BaseDirectory;
   static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall");
   static readonly string LogFile = Path.Combine(Data, "app.log"), History = Path.Combine(Data, "history.jsonl");
@@ -48,7 +48,7 @@ class App : Form {
   Rectangle view; double scale = 1;  // screenshot pixels -> screen pixels
 
   App() {
-    Text = "Freefall"; ClientSize = new Size(420, 470); Font = new Font("Segoe UI", 9);
+    Text = "Freefall"; ClientSize = new Size(420, 536); Font = new Font("Segoe UI", 9);
     FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
     Add(state, 12, 8, 260, 20); Add(brainState, 275, 8, 140, 20); Add(control, 12, 30, 396, 18);
     Add(chat, 12, 52, 396, 236); chat.Multiline = true; chat.ReadOnly = true; chat.ScrollBars = ScrollBars.Vertical;
@@ -66,6 +66,7 @@ class App : Form {
     AddButton("Historial", 212, delegate { Process.Start("explorer.exe", "\"" + Data + "\""); });
     AddButton("Actividad", 312, delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); });
     Directory.CreateDirectory(Data);
+    BuildVoice();
     LoadHistory(); ShowControl();
     var timer = new System.Windows.Forms.Timer { Interval = 300 };
     timer.Tick += delegate { var h = Native.GetForegroundWindow(); if (h != IntPtr.Zero && !Ours(h)) lastOther = h; };
@@ -87,7 +88,7 @@ class App : Form {
   void State(string s) { UI(delegate { state.Text = "Estado: " + s; }); }
 
   // ---- permissions: desktop control and sharing with the provider are separate, both persisted ----
-  static bool Has(string key) { try { return File.ReadAllLines(Perms).Contains(key); } catch (IOException) { return false; } }
+  static bool Has(string key) { try { var lines = File.ReadAllLines(Perms); return lines.Contains(key) || (key == Share && lines.Contains("share")); } catch (IOException) { return false; } }
   static void Save(bool control, bool share) {
     var keep = new List<string>();
     try { keep.AddRange(File.ReadAllLines(Perms).Where(l => l != "control" && l != Share && l != "share" && l != "")); } catch (IOException) { }
@@ -113,16 +114,19 @@ class App : Form {
     control.ForeColor = Has("control") ? Color.DarkRed : Color.DimGray;
   }
   void Permissions() {
-    using (var d = new Form { Text = "Permisos de Freefall", ClientSize = new Size(440, 260), StartPosition = FormStartPosition.CenterParent,
+    using (var d = new Form { Text = "Permisos de Freefall", ClientSize = new Size(440, 292), StartPosition = FormStartPosition.CenterParent,
                               FormBorderStyle = FormBorderStyle.FixedDialog, TopMost = true }) {
       var c = new CheckBox { Text = "Permitir a Freefall controlar ratón, teclado, ventanas y portapapeles", Checked = Has("control") };
       var s = new CheckBox { Text = "Compartir con ChatGPT (OpenAI, " + Provider + ") la PANTALLA COMPLETA durante cada tarea", Checked = Has(Share) };
       var note = new Label { Text = "Puede recibir todo lo visible: otras apps, notificaciones, documentos y datos personales; además títulos de ventanas, texto del campo activo, nombres de archivos y tu historial. Cierra lo privado antes.\r\nSe recuerda entre sesiones; desmarca para revocar. Otro proveedor pedirá permiso aparte. Las acciones de alto riesgo siempre preguntan." };
+      var m = new CheckBox { Text = "Permitir usar el micrófono (el audio no sale de este PC)", Checked = Has("mic") };
+      m.SetBounds(12, 218, 416, 24);
       var ok = new Button { Text = "Guardar", DialogResult = DialogResult.OK };
-      c.SetBounds(12, 12, 416, 36); s.SetBounds(12, 56, 416, 40); note.SetBounds(12, 104, 416, 104); ok.SetBounds(300, 218, 128, 30);
-      d.Controls.AddRange(new Control[] { c, s, note, ok });
+      c.SetBounds(12, 12, 416, 36); s.SetBounds(12, 56, 416, 40); note.SetBounds(12, 104, 416, 104); ok.SetBounds(300, 250, 128, 30);
+      d.Controls.AddRange(new Control[] { c, s, m, note, ok });
       if (d.ShowDialog(this) != DialogResult.OK) return;
       Save(c.Checked, s.Checked);
+      SetFlag("mic", m.Checked); if (!m.Checked) { converse.Checked = false; CloseEar(); }
       if (busy && !(c.Checked && s.Checked)) Stop();
       ShowControl();
     }
@@ -157,7 +161,7 @@ class App : Form {
         if (p != agent) return;
         var m = json.Deserialize<Dict>(line);
         switch (Str(m, "type")) {
-          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = !busy; brainState.Text = "Brain: conectado"; }); break;
+          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = !busy; brainState.Text = "Brain: conectado"; NextQueued(); }); break;
           case "provider":
             var ok = m["ok"] is bool && (bool)m["ok"];
             UI(delegate { brainState.Text = ok ? "Brain: ChatGPT ✓" : "ChatGPT: sin conexión"; });
@@ -175,18 +179,26 @@ class App : Form {
   void Send() {
     var text = task.Text.Trim();
     if (text == "" || busy || !ready) return;
+    Hush(); Submit(text, false);
+  }
+  void Submit(string text, bool voice) {
     if (!Has("control") || !Has(Share)) { Permissions(); if (!Has("control") || !Has(Share)) { Say("Sin los dos permisos no puedo actuar."); return; } }
-    task.Clear(); Say("Tú: " + text); control.Text = "● Compartiendo PANTALLA COMPLETA con ChatGPT"; control.ForeColor = Color.Red;
+    if (!voice) task.Clear();
+    Say((voice ? "Tú (voz): " : "Tú: ") + text); control.Text = "● Compartiendo PANTALLA COMPLETA con ChatGPT"; control.ForeColor = Color.Red;
     stopped = false; busy = true; send.Enabled = false; State("Trabajando");
     TopMost = true;
     var area = Screen.PrimaryScreen.WorkingArea; Location = new Point(area.Right - Width, area.Bottom - Height);
     if (lastOther != IntPtr.Zero) Focus(lastOther);  // never leave the keyboard on Freefall
-    try { input.WriteLine(json.Serialize(new Dict { { "type", "task" }, { "text", text } })); }
+    try { input.WriteLine(json.Serialize(new Dict { { "type", "task" }, { "text", text }, { "voice", voice } })); }
     catch (IOException e) { Finish("Error", e.Message); }
   }
   void Finish(string status, string text) {
     busy = false; Say("Freefall [" + status + "]: " + text); State(status);
-    UI(delegate { send.Enabled = ready; TopMost = false; ShowControl(); });
+    UI(delegate {
+      send.Enabled = ready; TopMost = false; ShowControl();
+      if (status == "Detenido") return;
+      if (queued.Count > 0) NextQueued(); else Speak(text);
+    });
   }
   void Undo() {
     if (busy || !Has("control") || undoWindow == IntPtr.Zero) { Say("No hay nada que pueda deshacer."); return; }
@@ -194,7 +206,11 @@ class App : Form {
     if (!Focus(window)) { Say("No pude volver a esa ventana."); return; }
     Say(Combo("ctrl+z")["ok"] is bool ? "Enviado Ctrl+Z: comprueba el resultado." : "No pude deshacer.");
   }
-  void Stop() {
+  void Stop() {  // button and Ctrl+Alt+Q: also silences and closes the microphone
+    Hush(); queued.Clear(); converse.Checked = false; CloseEar();
+    Halt();
+  }
+  void Halt() {
     stopped = true;
     if (!busy) return;
     var old = agent; agent = null; Kill(old);  // also aborts the model call in flight
@@ -217,8 +233,10 @@ class App : Form {
       if (type == "confirm") {
         var yes = false;
         Invoke((Action)delegate {
+          confirming = true; Speak("Necesito que confirmes en pantalla.");
           yes = MessageBox.Show(this, "Acción de riesgo: " + Str(m, "reason") + "\r\n\r\n" + json.Serialize(m["action"]) + "\r\n\r\n¿Permitir?",
             "Freefall pide confirmación", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+          confirming = false;
         });
         Log("Confirmación " + Str(m, "reason") + ": " + yes);
         if (yes && lastOther != IntPtr.Zero) Focus(lastOther);
@@ -428,7 +446,7 @@ class App : Form {
   }
   Dict Open(string target) {
     target = target.Trim(); if (target == "") return Fail("falta qué abrir");
-    var n = Plain(target); if (n.Contains("freefall")) return Fail("no me controlo a mí mismo");
+    var n = Plain(target); if (n.Contains("freefall") && !n.StartsWith("http")) return Fail("no me controlo a mí mismo");
     var known = new Dictionary<string, string> { { "chrome", "chrome.exe" }, { "google chrome", "chrome.exe" }, { "edge", "msedge.exe" }, { "firefox", "firefox.exe" },
       { "bloc de notas", "notepad.exe" }, { "notepad", "notepad.exe" }, { "paint", "mspaint.exe" }, { "calculadora", "calc.exe" },
       { "explorador", "explorer.exe" }, { "explorador de archivos", "explorer.exe" }, { "navegador", "https://www.google.com" } };
@@ -562,6 +580,7 @@ class App : Form {
 
   [STAThread] static int Main(string[] args) {
     if (args.Length == 2 && args[0] == "--permtest") return PermissionTest(args[1]);
+    if (args.Length == 2 && args[0] == "--voicetest") return VoiceTest(args[1]);
     Native.SetProcessDPIAware();
     Application.EnableVisualStyles();
     if (args.Length == 2 && args[0] == "--selftest") return new App().SelfTest(args[1]);

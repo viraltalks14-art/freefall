@@ -1,12 +1,12 @@
 // Small window over freefall-windows.exe. C# 5: built by the .NET Framework csc.
-using System; using System.Diagnostics; using System.Drawing; using System.IO; using System.Linq;
+using System; using System.Collections.Generic; using System.Globalization; using System.Text.RegularExpressions; using System.Windows.Automation; using System.Diagnostics; using System.Drawing; using System.IO; using System.Linq;
 using System.Security.Cryptography; using System.Text; using System.Threading; using System.Windows.Forms;
 
 class App : Form {
   static string Here = AppDomain.CurrentDomain.BaseDirectory;
   static string LogFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall", "app.log");
   Label state = new Label(), brainState = new Label();
-  ComboBox apps = new ComboBox(); TextBox task = new TextBox(), log = new TextBox();
+  IntPtr target; TextBox task = new TextBox(), log = new TextBox();
   Button send = new Button(), stop = new Button(), open = new Button();
   Process brain, client; bool stopped;
 
@@ -16,15 +16,13 @@ class App : Form {
     Text = "Freefall"; ClientSize = new Size(420, 440); Font = new Font("Segoe UI", 9);
     FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
     Add(state, 12, 10, 240, 20); Add(brainState, 260, 10, 148, 20);
-    Add(apps, 12, 36, 396, 24); apps.DropDownStyle = ComboBoxStyle.DropDownList;
-    apps.DropDown += delegate { ListApps(); };
-    Add(task, 12, 68, 396, 70); task.Multiline = true;
-    Add(send, 12, 146, 130, 30); send.Text = "Enviar"; send.Enabled = false; send.Click += delegate { Send(); };
-    Add(stop, 148, 146, 130, 30); stop.Text = "Detener"; stop.Click += delegate { stopped = true; Kill(client); };
-    Add(open, 284, 146, 124, 30); open.Text = "Abrir registro"; open.Click += delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); };
-    Add(log, 12, 184, 396, 244); log.Multiline = true; log.ReadOnly = true; log.ScrollBars = ScrollBars.Vertical;
+    Add(task, 12, 368, 396, 60); task.Multiline = true;
+    task.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter && !e.Shift) { e.SuppressKeyPress = true; if (send.Enabled) Send(); } };
+    Add(send, 12, 330, 130, 30); send.Text = "Enviar"; send.Enabled = false; send.Click += delegate { Send(); };
+    Add(stop, 148, 330, 130, 30); stop.Text = "Detener"; stop.Click += delegate { stopped = true; Kill(client); };
+    Add(open, 284, 330, 124, 30); open.Text = "Abrir registro"; open.Click += delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); };
+    Add(log, 12, 36, 396, 286); log.Multiline = true; log.ReadOnly = true; log.ScrollBars = ScrollBars.Vertical;
     Directory.CreateDirectory(Path.GetDirectoryName(LogFile));
-    ListApps();
     Shown += delegate { new Thread(StartBrain) { IsBackground = true }.Start(); };
     FormClosing += delegate { Kill(client); Kill(brain); };
   }
@@ -32,13 +30,6 @@ class App : Form {
   void UI(Action a) { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); }
   void Say(string s) { try { File.AppendAllText(LogFile, DateTime.Now.ToString("s") + " " + s + "\r\n"); } catch (IOException) { } UI(delegate { log.AppendText(s + "\r\n"); }); }
   void State(string s) { UI(delegate { state.Text = "Estado: " + s; }); }
-
-  void ListApps() {
-    var names = Process.GetProcesses().Where(p => p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle != "" && p.Id != Process.GetCurrentProcess().Id)
-      .Select(p => p.ProcessName.ToLowerInvariant()).Distinct().OrderBy(n => n).ToArray();
-    var old = apps.SelectedItem; apps.Items.Clear(); apps.Items.AddRange(names);
-    if (old != null) apps.SelectedItem = old;
-  }
 
   static ProcessStartInfo Info(string exe, string args) {
     var i = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
@@ -89,6 +80,7 @@ class App : Form {
       q.SetBounds(10, 10, 420, 170); a.SetBounds(10, 190, 420, 24); ok.SetBounds(300, 222, 130, 28);
       d.Controls.AddRange(new Control[] { q, a, ok }); d.ActiveControl = a;
       var answer = d.ShowDialog(this) == DialogResult.OK ? a.Text : "";
+      SetForegroundWindow(target);
       try { p.StandardInput.WriteLine(answer); p.StandardInput.Flush(); } catch (IOException) { }
     }
   }
@@ -102,21 +94,128 @@ class App : Form {
     return b.Append('\\', slashes * 2).Append('"').ToString();
   }
 
+  // Never opened or driven: shells and system editors would widen the scope.
+  static readonly string[] Blocked = { "powershell", "pwsh", "cmd", "terminal", "windowsterminal", "simbolo del sistema", "command prompt",
+    "regedit", "registro", "registry", "uninstall", "desinstalar", "freefall" };
+
+  static string Plain(string s) {  // lower case, no accents
+    return new string(s.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray()).ToLowerInvariant();
+  }
+  static bool Has(string text, string word) { return Regex.IsMatch(text, @"(?<!\w)" + Regex.Escape(word) + @"(?!\w)"); }
+
+  static string DefaultBrowser() {
+    var id = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice", "ProgId", null) as string;
+    var command = id == null ? null : Microsoft.Win32.Registry.GetValue(@"HKEY_CLASSES_ROOT\" + id + @"\shell\open\command", "", null) as string;
+    var m = Regex.Match(command ?? "", "^\"?(.+?\\.exe)", RegexOptions.IgnoreCase);
+    return m.Success ? m.Groups[1].Value : null;
+  }
+
+  // The app named first in the text: {what to start, name to recognise its window}. Null if none.
+  static string[] FindApp(string text) {
+    var t = Plain(text); var found = new List<Tuple<int, int, string[]>>();
+    Action<string, string, string> add = (word, path, name) => {
+      if (path != null && Has(t, word) && !Blocked.Any(b => Has(Plain(word), b))) found.Add(Tuple.Create(t.IndexOf(word), -word.Length, new[] { path, name }));
+    };
+    var system = Environment.SystemDirectory;
+    add("bloc de notas", Path.Combine(system, "notepad.exe"), "notepad");
+    add("notepad", Path.Combine(system, "notepad.exe"), "notepad");
+    add("paint", Path.Combine(system, "mspaint.exe"), "mspaint");
+    var browser = DefaultBrowser();
+    if (browser != null) add("navegador", browser, Path.GetFileNameWithoutExtension(browser).ToLowerInvariant());
+    foreach (var folder in new[] { Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolder.Programs })
+      try {
+        foreach (var link in Directory.GetFiles(Environment.GetFolderPath(folder), "*.lnk", SearchOption.AllDirectories)) {
+          var name = Plain(Path.GetFileNameWithoutExtension(link));
+          if (name.Length > 2) add(name, link, name);
+        }
+      } catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; }
+    return found.OrderBy(f => f.Item1).ThenBy(f => f.Item2).Select(f => f.Item3).FirstOrDefault();
+  }
+
+  static Process[] Windows() {
+    return Process.GetProcesses().Where(p => p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle != "" && p.Id != Process.GetCurrentProcess().Id).ToArray();
+  }
+
+  Process Open(string[] app) {
+    Func<Process, bool> match = p => { var n = Plain(p.ProcessName); return n == app[1] || Has(app[1], n) || Has(Plain(p.MainWindowTitle), app[1]); };
+    var before = Windows(); var window = before.FirstOrDefault(match);
+    if (window == null) {
+      Say("Abriendo " + app[1] + "…");
+      Process.Start(app[0]);
+      var old = new HashSet<IntPtr>(before.Select(p => p.MainWindowHandle));
+      for (int n = 0; n < 60 && window == null && !stopped; n++) {
+        Thread.Sleep(250);
+        var now = Windows();
+        // A new window counts only if it is the app's: never adopt an unrelated one.
+        window = now.FirstOrDefault(p => !old.Contains(p.MainWindowHandle) && match(p));
+      }
+    }
+    if (window == null || Blocked.Contains(Plain(window.ProcessName))) return null;
+    Thread.Sleep(700);
+    target = window.MainWindowHandle; SetForegroundWindow(target);
+    return window;
+  }
+
+  // How often `wanted` shows in the window's text fields (UI Automation).
+  static int Count(IntPtr window, string wanted) {
+    try {
+      var fields = AutomationElement.FromHandle(window).FindAll(TreeScope.Descendants, new OrCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
+      int total = 0;
+      foreach (AutomationElement field in fields) {
+        if (field.Current.IsPassword) continue;
+        object pattern; var text = "";
+        if (field.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) text = ((TextPattern)pattern).DocumentRange.GetText(100000);
+        else if (field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) text = ((ValuePattern)pattern).Current.Value;
+        total += Regex.Matches(text, Regex.Escape(wanted)).Count;
+      }
+      return total;
+    } catch (Exception) { return -1; }  // unreadable: never counts as verified
+  }
+
+  // "luego"/"después" starts a new step only when what follows names another app.
+  static List<Tuple<string, string[]>> Plan(string text) {
+    var steps = new List<Tuple<string, string[]>>();
+    foreach (var part in Regex.Split(text, @"(?=\b(?:luego|despu[eé]s)\b)", RegexOptions.IgnoreCase).Where(p => p.Trim() != "")) {
+      var app = FindApp(part);
+      if (app == null && steps.Count > 0) steps[steps.Count - 1] = Tuple.Create(steps[steps.Count - 1].Item1 + part, steps[steps.Count - 1].Item2);
+      else steps.Add(Tuple.Create(part.Trim(), app));
+    }
+    return steps;
+  }
+
   void Send() {
     var text = task.Text.Replace("\r\n", " ").Trim();
-    if (text == "" || apps.SelectedItem == null) { Say("Elige una aplicación abierta y escribe la instrucción."); return; }
+    if (text == "") return;
+    task.Clear(); Say("Tú: " + text);
     send.Enabled = false; stopped = false; State("Trabajando");
-    // Bring the chosen app forward: keys are refused unless it is in front.
-    var target = Process.GetProcessesByName((string)apps.SelectedItem).FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
-    if (target != null) SetForegroundWindow(target.MainWindowHandle);
-    try { client = Start(Info(Client, "--mode drive --private " + Quote((string)apps.SelectedItem) + " --seconds 600 --text " + Quote(text))); }
-    catch (Exception e) { State("Error"); Say(e.Message); send.Enabled = true; return; }
-    var run = client;
     new Thread(delegate() {
-      run.WaitForExit(); var code = run.ExitCode;
-      State(stopped ? "Detenido" : code == 0 ? "Terminado, sin verificar (comprueba el resultado)" : "Error (mira la actividad)");
-      UI(delegate { send.Enabled = true; });
+      var result = "Error (mira la actividad)";
+      try { result = Run(text); } catch (Exception e) { Say(e.Message); }
+      State(stopped ? "Detenido" : result); UI(delegate { send.Enabled = true; });
     }) { IsBackground = true }.Start();
+  }
+
+  string Run(string text) {
+    var steps = Plan(text); bool verified = true;
+    if (steps.Count == 0 || steps.Any(s => s.Item2 == null)) { Say("Dime en qué aplicación, por ejemplo: «abre el Bloc de notas y escribe hola»."); return "Preparado"; }
+    foreach (var step in steps) {
+      if (stopped) return "Detenido";
+      var window = Open(step.Item2);
+      if (window == null) { Say("No pude abrir o reconocer la ventana de " + step.Item2[1] + "."); return "Error"; }
+      var m = Regex.Match(step.Item1, "\\bescribe\\s+[«\"“]?(.+?)[»\"”]?(?:\\s+en\\s+(?:el\\s+|la\\s+)?(?:bloc de notas|notepad|navegador))?[.\\s]*$", RegexOptions.IgnoreCase);
+      var wanted = m.Success ? m.Groups[1].Value : null;
+      int before = wanted == null ? -1 : Count(target, wanted);
+      if (stopped) return "Detenido";
+      client = Start(Info(Client, "--mode drive --private " + Quote(window.ProcessName.ToLowerInvariant()) + " --seconds 600 --text " + Quote(step.Item1)));
+      client.WaitForExit();
+      if (client.ExitCode != 0) return "Error (mira la actividad)";
+      bool ok = before >= 0 && Count(target, wanted) > before;
+      Say(ok ? "Verificado: el texto aparece en la ventana." : "Sin verificar: comprueba el resultado.");
+      verified &= ok;
+    }
+    return verified ? "Completado (texto verificado)" : "Terminado, sin verificar";
   }
 
   static void Kill(Process p) {

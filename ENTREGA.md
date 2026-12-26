@@ -1,28 +1,25 @@
-# Informe de entrega (revisión 2)
+# Informe de entrega (revisión 4: agente de escritorio)
 
-**Drive y el MSI NO están demostrados en Windows.** No se ha compilado Rust ni ejecutado nada en Windows.
+**Nada de esto se ha ejecutado en Windows.** El MSI se genera con Actions > windows-msi > Run workflow.
 
 ## Cambios
-- `win_trust.py`: comprueba ejecutable, su carpeta y toda la cadena superior. En carpetas superiores se
-  permite crear entradas nuevas (como en `C:\`), no borrar, renombrar ni cambiar permisos o propietario.
-  Rechaza junctions/enlaces, rutas de red y scripts `.cmd`/`.bat`. Fail-closed.
-  Consecuencia: instalaciones de npm detrás de un enlace (p. ej. nvm-windows) se rechazan.
-- Drive: exige `--private APP`; la pantalla completa se rechaza. Menú: `N` = solo Bloc de notas;
-  `DRIVE` por tarea y doble ESC se mantienen. Corregido el menú anterior, que con Enter vacío
-  probablemente habría roto el script.
-- Codex: detección de las rutas reales de npm (`vendor\...\bin\codex.exe` y la antigua).
-- `windows-msi.yml`: ACL y Codex reales, pytest completo, clippy, pruebas Rust, e2e y, solo si todo
-  pasa, MSI, instalación/desinstalación y artefacto. Codex fijado en 0.177.3.
+- `Freefall.exe`: chat, historial, permisos persistentes (control y envío a ChatGPT, por separado y revocables),
+  captura de pantalla completa, UI Automation, ratón, teclado, portapapeles, ventanas, abrir apps, Detener y Ctrl+Alt+Q.
+- `freefall.agent`: planifica con `chatgpt:default`, pide confirmación en acciones de riesgo y solo marca
+  «Completado y verificado» tras una segunda comprobación con captura nueva (la hace el modelo: puede equivocarse).
 
-## Pruebas ejecutadas (Linux)
-- OK: análisis SDDL, detección de las dos rutas npm, 12 pruebas del instalador (pytest simulado),
-  sintaxis YAML.
-- Falló: 1 prueba del instalador por faltar el paquete `mcp` aquí.
-- Sin ejecutar: ACL reales, `codex app-server`, Rust, pytest completo, MSI, Drive.
+## Seguridad: diferencias importantes
+- La ventana ya no usa `freefall-windows.exe` ni el filtro de seguridad del Brain; usa sus propias reglas
+  (`risk.py`): bajo = automático; medio = automático, registrado y, si la app lo admite, «Deshacer» (Ctrl+Z);
+  alto = confirmación. Mira el elemento real justo antes de actuar. No detectan todos los casos: un botón
+  dibujado sin accesibilidad fuera del navegador, o un icono con nombre neutro, puede pasar como medio o bajo.
+- El permiso de compartir es por proveedor; tras actualizar se vuelve a pedir una vez.
+- El modelo ve el texto de la pantalla; una web maliciosa podría intentar engañarlo. Vigila las tareas en webs ajenas.
+- No controla ventanas de administrador ni UAC. El servidor Brain sigue disponible con `freefall-brain.cmd`.
 
-## Qué hacer
-1. Actions > windows-msi > Run workflow. Si falla, envíame el log del primer paso en rojo.
-2. La autenticación con ChatGPT no se prueba en CI (no subas credenciales). En tu PC:
-   `codex login`, después, desde la carpeta del proyecto, `python -m pip install -e .` y
-   `python scripts/check_codex_windows.py` (consume una petición de tu plan).
-3. Drive: Bloc de notas vacío, menú `N`, comprueba que escribe y que doble ESC lo detiene.
+## Pruebas
+- Ejecutadas (Linux): `tests/test_agent.py` con modelo y escritorio simulados; `--permtest` con Mono; compilación de `Freefall.cs`
+  con Mono (UI Automation sustituida por declaraciones vacías).
+- Pendientes en CI (`Freefall.exe --selftest`): Bloc de notas, escritura verificada, Chrome, cambio de ventana,
+  captura, inspección de elementos, Detener y permisos.
+- Solo en tu PC (requiere `codex login`): lenguaje natural con faltas, tareas entre apps, confirmaciones.

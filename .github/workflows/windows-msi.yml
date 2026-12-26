@@ -70,6 +70,17 @@ jobs:
         run: |
           $msi = (Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi").FullName
           if ((Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait -PassThru).ExitCode -ne 0) { throw "install failed" }
+          try {
+            $report = "$env:RUNNER_TEMP\selftest.txt"
+            $t = Start-Process "$env:ProgramFiles\Freefall\Freefall.exe" -ArgumentList "--selftest `"$report`"" -PassThru
+            if (-not $t.WaitForExit(120000)) { $t.Kill(); throw "desktop self-test timed out" }
+            Get-Content $report
+            if ($t.ExitCode -ne 0) { throw "desktop self-test failed" }
+            $perms = "$env:RUNNER_TEMP\permtest.txt"
+            $q = Start-Process "$env:ProgramFiles\Freefall\Freefall.exe" -ArgumentList "--permtest `"$perms`"" -PassThru -Wait
+            Get-Content $perms
+            if ($q.ExitCode -ne 0) { throw "permission self-test failed" }
+          } catch { Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait; throw }
           $log = "$env:LOCALAPPDATA\Freefall\app.log"
           Remove-Item $log -ErrorAction SilentlyContinue
           $app = Start-Process "$env:ProgramFiles\Freefall\Freefall.exe" -PassThru

@@ -38,6 +38,7 @@ UPGRADE_CODE = "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"
 # Paths under the install folder, compared without case.
 REQUIRED_FILES = (
     "freefall.cmd",
+    "freefall.exe",
     "freefall-brain.cmd",
     "bin\\freefall-brain.cmd",
     "bin\\freefall-windows.exe",
@@ -211,6 +212,16 @@ def problems(tables: dict[str, Table]) -> list[str]:
         ]
         if not entry:
             out.append("Shortcut table: no Start menu entry Freefall running freefall.cmd")
+
+    for folder in ("ProgramMenuFolder", "DesktopFolder"):
+        app = {"[installfolder]freefall.exe", f"[#{shipped.get('freefall.exe')}]".lower()}
+        if not any(
+            s.get("Directory_") == folder
+            and _long(s.get("Name", "")) == "Freefall App"
+            and s.get("Target", "").lower() in app
+            for s in tables.get("Shortcut", [])
+        ):
+            out.append(f"Shortcut table: no Freefall App in {folder} running Freefall.exe")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")

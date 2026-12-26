@@ -57,7 +57,15 @@
       </Component>
     </StandardDirectory>
 
+    <StandardDirectory Id="DesktopFolder" />
+    <Component Id="AppShortcuts" Directory="INSTALLFOLDER" Guid="8E2A4C91-6B7D-4F3A-9C15-2D8E7A0B5F64">
+      <Shortcut Id="AppDesktop" Directory="DesktopFolder" Name="Freefall App" Target="[INSTALLFOLDER]Freefall.exe" WorkingDirectory="INSTALLFOLDER" />
+      <Shortcut Id="AppStart" Directory="ProgramMenuFolder" Name="Freefall App" Target="[INSTALLFOLDER]Freefall.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Freefall" Name="AppShortcuts" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <Feature Id="Main" Title="Freefall" Level="1">
+      <ComponentRef Id="AppShortcuts" />
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuEntry" />

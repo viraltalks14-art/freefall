@@ -38,13 +38,14 @@ def good() -> dict:
             d("TARGETDIR", "", "SourceDir"),
             d("ProgramFiles64Folder", "TARGETDIR", "PFiles64"),
             d("ProgramMenuFolder", "TARGETDIR", "."),
+            d("DesktopFolder", "TARGETDIR", "Desktop"),
             d("INSTALLFOLDER", "ProgramFiles64Folder", "Freefall"),
             d(BIN, "INSTALLFOLDER", "bin"),
             d(BRAIN, "INSTALLFOLDER", "brain"),
             d(PY, BRAIN, "pyth~1|python"),
         ],
         "Component": [
-            c(k, v) for k, v in (("cLaunch", "INSTALLFOLDER"), ("cBrain", "INSTALLFOLDER"), ("cLic", "INSTALLFOLDER"))
+            c(k, v) for k, v in (("cLaunch", "INSTALLFOLDER"), ("cBrain", "INSTALLFOLDER"), ("cLic", "INSTALLFOLDER"), ("cApp", "INSTALLFOLDER"))
         ]
         + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY)],
         "File": [
@@ -54,6 +55,7 @@ def good() -> dict:
             f("fBinBrain", "cBinBrain", "ijkl.cmd|freefall-brain.cmd"),
             f("fExe", "cExe", "mnop.exe|freefall-windows.exe"),
             f("fPy", "cPy", "python.exe"),
+            f("fApp", "cApp", "Freefall.exe"),
         ],
         "Shortcut": [
             {
@@ -62,6 +64,10 @@ def good() -> dict:
                 "Name": "Freefall",
                 "Target": "[INSTALLFOLDER]freefall.cmd",
             }
+        ]
+        + [
+            {"Shortcut": d_, "Directory_": d_, "Name": "Freefall App", "Target": "[INSTALLFOLDER]Freefall.exe"}
+            for d_ in ("ProgramMenuFolder", "DesktopFolder")
         ],
         "Environment": [{"Environment": "FreefallPath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
         "Dialog": [{"Dialog": n} for n in ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog", "FatalError")],

@@ -207,11 +207,16 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// terminal (a menu entry, a pipe) or at end of input. The line is read on a
 /// thread of its own so `idle` keeps running while the user reads.
 fn ask_terminal(question: &str, idle: &mut dyn FnMut()) -> Option<String> {
-    if !std::io::stdin().is_terminal() {
+    // The desktop window reads the question as one line and answers on stdin.
+    if std::env::var_os("FREEFALL_UI").is_some() {
+        println!("@@ASK@@ {}", question.replace('\n', "\u{1f}"));
+        let _ = std::io::stdout().flush();
+    } else if std::io::stdin().is_terminal() {
+        eprint!("{question}");
+        let _ = std::io::stderr().flush();
+    } else {
         return None;
     }
-    eprint!("{question}");
-    let _ = std::io::stderr().flush();
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("consent-answer".into())

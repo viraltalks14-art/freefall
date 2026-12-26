@@ -65,6 +65,27 @@ jobs:
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+      - name: Installed Freefall.exe starts and connects its brain
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi").FullName
+          if ((Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait -PassThru).ExitCode -ne 0) { throw "install failed" }
+          $log = "$env:LOCALAPPDATA\Freefall\app.log"
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $app = Start-Process "$env:ProgramFiles\Freefall\Freefall.exe" -PassThru
+          try {
+            $ok = $false
+            foreach ($i in 1..90) {
+              Start-Sleep 1
+              if ($app.HasExited) { break }
+              if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch "Brain conectado" -Quiet)) { $ok = $true; break }
+            }
+            if (-not $ok) { if (Test-Path $log) { Get-Content $log }; throw "Freefall.exe did not start its brain" }
+          } finally {
+            taskkill /T /F /PID $app.Id
+            Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait
+          }
+          exit 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: freefall-msi

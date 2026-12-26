@@ -29,6 +29,11 @@ SHELLS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "rege
 ADMIN_APPS = {"taskmgr", "systemsettings", "control", "securityhealthui", "msconfig", "compmgmtlauncher"}
 EDITORS = {"devenv", "cursor", "pycharm64", "idea64", "sublime_text", "notepad", "winword", "wordpad", "code", "notepad++", "soffice.bin", "excel", "powerpnt", "mspaint"}
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
+# Password managers: the window blacks them out of every screenshot and the agent never acts in them.
+VAULTS = {
+    "keepass", "keepassxc", "keepassx", "1password", "bitwarden", "lastpass", "dashlane", "enpass", "keeper",
+    "protonpass", "roboform", "nordpass",
+}
 MESSAGING = _rx(r"whatsapp|outlook|olk|teams|telegram|discord|slack|thunderbird|signal|gmail|messenger|\bcorreo\b|outlook")
 UNDOABLE = EDITORS | {"explorer"}
 
@@ -146,7 +151,11 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
     if proc == "code" and "terminal" in _plain(focused.get("name")):
         proc = "powershell"
 
-    if kind in ("wait", "files", "scroll", "focus"):
+    if kind in ("wait", "files"):
+        return Risk(LOW)
+    if proc in VAULTS:
+        return Risk(HIGH, f"gestor de contraseñas ({proc}): no actúo ahí")
+    if kind in ("scroll", "focus"):
         return Risk(LOW)
     if kind != "open" and not browser and OWN.search(f"{title} {_plain(target.get('name'))}"):
         return Risk(HIGH, "afecta a Freefall o a sus permisos")
@@ -194,6 +203,8 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
 
     if kind == "keys":
         keys = set(_plain(action.get("combo")).replace(" ", "").split("+"))
+        if keys == {"alt", "f4"}:
+            return Risk(MEDIUM, "cerrar la ventana activa")
         if keys & {"delete", "del", "supr"}:
             if "shift" in keys or "papelera" in title or "recycle" in title or sensitive:
                 return Risk(HIGH, "borrado permanente")

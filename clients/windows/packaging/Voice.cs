@@ -11,7 +11,8 @@ partial class App {
   SpeechRecognitionEngine ear; SpeechSynthesizer mouth;
   readonly List<string> held = new List<string>(), queued = new List<string>();
   HashSet<string> spoken = new HashSet<string>(); DateTime spokenEnd = DateTime.MinValue;
-  bool holding, confirming;
+  bool holding, confirming, queuedVoice = true;
+  System.Windows.Forms.Timer keyWatch;
 
   void BuildVoice() {
     Add(talk, 12, 468, 130, 30); talk.Text = "\U0001F3A4 Mantén (F9)";
@@ -50,7 +51,7 @@ partial class App {
         "El audio se reconoce en este PC: no se guarda ni se envía. El texto reconocido se trata como un mensaje escrito y va a ChatGPT.\r\n\r\n" +
         "Se recuerda; puedes revocarlo en Permisos. ¿Permitir?", "Micrófono", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
     SetFlag("mic", true);
-    return converse.Checked;  // the dialog swallowed the key or button release: press again
+    return true;
   }
 
   static RecognizerInfo Spanish() {
@@ -97,8 +98,28 @@ partial class App {
   }
   void CloseEar() {
     var r = ear; ear = null; holding = false; held.Clear();
+    if (keyWatch != null) keyWatch.Stop();
     if (r != null) { try { r.RecognizeAsyncCancel(); } catch (InvalidOperationException) { } r.Dispose(); }
     MicState("Micrófono apagado", false);
+  }
+
+  // F9 is a system-wide hotkey, so push-to-talk works while another window has focus.
+  void GlobalHold() {
+    if (holding || converse.Checked || ear != null) return;
+    Hold();
+    if (!holding) return;
+    if (keyWatch == null) {
+      keyWatch = new System.Windows.Forms.Timer { Interval = 40 };
+      keyWatch.Tick += delegate {
+        if (!holding) { keyWatch.Stop(); return; }
+        if ((Native.GetAsyncKeyState(0x78) & 0x8000) == 0) { keyWatch.Stop(); Release(); }
+      };
+    }
+    keyWatch.Start();
+  }
+  // The microphone permission dialog can outlast the key press: is the key or button still held?
+  bool Pressing() {
+    return (Control.MouseButtons & MouseButtons.Left) != 0 || (Native.GetAsyncKeyState(0x78) & 0x8000) != 0;
   }
 
   void Hold() {
@@ -106,6 +127,7 @@ partial class App {
     Hush();
     if (!MicAllowed() || !OpenEar()) return;
     holding = true; MicState("● Escuchando: suelta para enviar", true);
+    if (!Pressing()) Release();  // released during the permission dialog: nothing to wait for
   }
   void Release() {
     if (!holding || ear == null) return;
@@ -121,13 +143,13 @@ partial class App {
     if (IsStop(text)) { Hush(); queued.Clear(); Say("Tú (voz): " + text); Halt(); return; }
     Hush();
     if (confirming) { Say("Responde a la confirmación en pantalla."); return; }
-    if (busy || !ready) { queued.Add(text); Say("(en cola) " + text); return; }
+    if (busy || !ready) { queued.Add(text); queuedVoice = true; Say("(en cola) " + text); return; }
     Submit(text, true);
   }
   void NextQueued() {
     if (busy || !ready || queued.Count == 0) return;
     var text = string.Join(". ", queued.ToArray()); queued.Clear();
-    Submit(text, true);
+    Submit(text, queuedVoice);
   }
 
   // The speakers reach the microphone: ignore what is mostly Freefall's own words.
@@ -160,7 +182,7 @@ partial class App {
       var info = Spanish();
       using (var tts = new SpeechSynthesizer()) {
         var v = tts.GetInstalledVoices().FirstOrDefault(x => x.Enabled && x.VoiceInfo.Culture.TwoLetterISOLanguageName == "es");
-        if (info == null || v == null) { File.WriteAllText(report, "SKIP sin voz o reconocedor en español\r\n"); return 0; }
+        if (info == null || v == null) { File.WriteAllText(report, "SKIP sin voz o reconocedor en español\r\n"); return 2; }
         using (var wav = new MemoryStream()) {
           tts.SelectVoice(v.VoiceInfo.Name); tts.SetOutputToWaveStream(wav); tts.Speak("abre el bloc de notas"); tts.SetOutputToNull();
           wav.Position = 0;

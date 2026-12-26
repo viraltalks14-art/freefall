@@ -23,6 +23,9 @@ static class Native {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy, data; public uint flags, time; public IntPtr extra; }
@@ -36,8 +39,10 @@ partial class App : Form {
   static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall");
   static readonly string LogFile = Path.Combine(Data, "app.log"), History = Path.Combine(Data, "history.jsonl");
   static string Perms = Path.Combine(Data, "permissions.txt");
-  const string Provider = "chatgpt:default", Share = "share:" + Provider;  // another provider needs its own consent
-  IntPtr undoWindow;
+  static readonly string Provider = Environment.GetEnvironmentVariable("FREEFALL_PROVIDER") ?? "chatgpt:default", Share = "share:" + Provider;  // another provider needs its own consent
+  static readonly HashSet<string> Vaults = new HashSet<string> { "keepass", "keepassxc", "keepassx", "1password", "bitwarden", "lastpass", "dashlane", "enpass", "keeper", "protonpass", "roboform", "nordpass" };
+  static readonly HashSet<string> Undoable = new HashSet<string> { "notepad", "notepad++", "winword", "wordpad", "code", "devenv", "cursor", "pycharm64", "idea64", "sublime_text", "excel", "powerpnt", "mspaint", "soffice.bin", "explorer" };
+  IntPtr undoWindow; Form confirmBox;
   readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   Label state = new Label(), brainState = new Label(), control = new Label();
   TextBox task = new TextBox(), chat = new TextBox();
@@ -67,6 +72,7 @@ partial class App : Form {
     AddButton("Actividad", 312, delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); });
     Directory.CreateDirectory(Data);
     BuildVoice();
+    LayoutBar();
     LoadHistory(); ShowControl();
     var timer = new System.Windows.Forms.Timer { Interval = 300 };
     timer.Tick += delegate { var h = Native.GetForegroundWindow(); if (h != IntPtr.Zero && !Ours(h)) lastOther = h; };
@@ -75,11 +81,15 @@ partial class App : Form {
       self = Handle;
       Native.SetWindowDisplayAffinity(self, 0x11);  // keep this window out of the screenshots
       if (!Native.RegisterHotKey(self, 1, 0x1 | 0x2, (uint)Keys.Q)) Say("Atajo Ctrl+Alt+Q no disponible: usa el botón Detener.");
+      if (!Native.RegisterHotKey(self, 2, 0x4000, (uint)Keys.F9)) Say("Atajo global F9 no disponible: usa el botón Hablar.");
       new Thread(StartAgent) { IsBackground = true }.Start();
     };
     FormClosing += delegate { stopped = true; Kill(agent); };
   }
-  protected override void WndProc(ref Message m) { if (m.Msg == 0x312) Stop(); base.WndProc(ref m); }
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x312) { if (m.WParam.ToInt64() == 2) GlobalHold(); else Stop(); }
+    base.WndProc(ref m);
+  }
   void Add(Control c, int x, int y, int w, int h) { c.SetBounds(x, y, w, h); Controls.Add(c); }
   void AddButton(string text, int x, EventHandler click) { var b = new Button { Text = text }; Add(b, x, 360, 96, 30); b.Click += click; }
   void UI(Action a) { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); }
@@ -88,7 +98,7 @@ partial class App : Form {
   void State(string s) { UI(delegate { state.Text = "Estado: " + s; }); }
 
   // ---- permissions: desktop control and sharing with the provider are separate, both persisted ----
-  static bool Has(string key) { try { var lines = File.ReadAllLines(Perms); return lines.Contains(key) || (key == Share && lines.Contains("share")); } catch (IOException) { return false; } }
+  static bool Has(string key) { try { var lines = File.ReadAllLines(Perms); return lines.Contains(key) || (key == Share && Provider == "chatgpt:default" && lines.Contains("share")); } catch (IOException) { return false; } }
   static void Save(bool control, bool share) {
     var keep = new List<string>();
     try { keep.AddRange(File.ReadAllLines(Perms).Where(l => l != "control" && l != Share && l != "share" && l != "")); } catch (IOException) { }
@@ -110,14 +120,14 @@ partial class App : Form {
     return failures == 0 ? 0 : 1;
   }
   void ShowControl() {
-    control.Text = "Control del escritorio: " + (Has("control") ? "CONCEDIDO" : "no concedido") + "  |  Enviar pantalla a ChatGPT: " + (Has(Share) ? "sí" : "no");
-    control.ForeColor = Has("control") ? Color.DarkRed : Color.DimGray;
+    control.Text = "Control del escritorio: " + (Has("control") ? "CONCEDIDO" : "no concedido") + "  |  Enviar pantalla a " + Provider + ": " + (Has(Share) ? "sí" : "no");
+    control.ForeColor = Has("control") ? Color.Salmon : Color.Silver;
   }
   void Permissions() {
     using (var d = new Form { Text = "Permisos de Freefall", ClientSize = new Size(440, 292), StartPosition = FormStartPosition.CenterParent,
                               FormBorderStyle = FormBorderStyle.FixedDialog, TopMost = true }) {
       var c = new CheckBox { Text = "Permitir a Freefall controlar ratón, teclado, ventanas y portapapeles", Checked = Has("control") };
-      var s = new CheckBox { Text = "Compartir con ChatGPT (OpenAI, " + Provider + ") la PANTALLA COMPLETA durante cada tarea", Checked = Has(Share) };
+      var s = new CheckBox { Text = "Compartir con " + Provider + " la PANTALLA COMPLETA y permitir búsquedas web (DuckDuckGo)", Checked = Has(Share) };
       var note = new Label { Text = "Puede recibir todo lo visible: otras apps, notificaciones, documentos y datos personales; además títulos de ventanas, texto del campo activo, nombres de archivos y tu historial. Cierra lo privado antes.\r\nSe recuerda entre sesiones; desmarca para revocar. Otro proveedor pedirá permiso aparte. Las acciones de alto riesgo siempre preguntan." };
       var m = new CheckBox { Text = "Permitir usar el micrófono (el audio no sale de este PC)", Checked = Has("mic") };
       m.SetBounds(12, 218, 416, 24);
@@ -150,8 +160,7 @@ partial class App : Form {
         UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
         RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
       info.EnvironmentVariables["FREEFALL_HISTORY"] = History;
-      info.EnvironmentVariables["FREEFALL_PROVIDER"] = "chatgpt:default";
-      info.EnvironmentVariables["FREEFALL_DECIDER"] = "local";
+      info.EnvironmentVariables["FREEFALL_PROVIDER"] = Provider;
       var p = new Process { StartInfo = info };
       p.ErrorDataReceived += (s, e) => { if (e.Data != null) Log(e.Data); };
       p.Start(); p.BeginErrorReadLine();
@@ -161,7 +170,7 @@ partial class App : Form {
         if (p != agent) return;
         var m = json.Deserialize<Dict>(line);
         switch (Str(m, "type")) {
-          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = !busy; brainState.Text = "Brain: conectado"; NextQueued(); }); break;
+          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = true; brainState.Text = "Brain: conectado"; NextQueued(); }); break;
           case "provider":
             var ok = m["ok"] is bool && (bool)m["ok"];
             UI(delegate { brainState.Text = ok ? "Brain: ChatGPT ✓" : "ChatGPT: sin conexión"; });
@@ -178,16 +187,16 @@ partial class App : Form {
 
   void Send() {
     var text = task.Text.Trim();
-    if (text == "" || busy || !ready) return;
-    Hush(); Submit(text, false);
+    if (text == "" || (!busy && !ready)) return;
+    Hush(); task.Clear();
+    if (busy) { queued.Add(text); queuedVoice = false; Say("(en cola) " + text); if (lastOther != IntPtr.Zero) Focus(lastOther); return; }
+    Submit(text, false);
   }
   void Submit(string text, bool voice) {
     if (!Has("control") || !Has(Share)) { Permissions(); if (!Has("control") || !Has(Share)) { Say("Sin los dos permisos no puedo actuar."); return; } }
-    if (!voice) task.Clear();
     Say((voice ? "Tú (voz): " : "Tú: ") + text); control.Text = "● Compartiendo PANTALLA COMPLETA con ChatGPT"; control.ForeColor = Color.Red;
-    stopped = false; busy = true; send.Enabled = false; State("Trabajando");
+    stopped = false; busy = true; State("Trabajando");
     TopMost = true;
-    var area = Screen.PrimaryScreen.WorkingArea; Location = new Point(area.Right - Width, area.Bottom - Height);
     if (lastOther != IntPtr.Zero) Focus(lastOther);  // never leave the keyboard on Freefall
     try { input.WriteLine(json.Serialize(new Dict { { "type", "task" }, { "text", text }, { "voice", voice } })); }
     catch (IOException e) { Finish("Error", e.Message); }
@@ -195,7 +204,7 @@ partial class App : Form {
   void Finish(string status, string text) {
     busy = false; Say("Freefall [" + status + "]: " + text); State(status);
     UI(delegate {
-      send.Enabled = ready; TopMost = false; ShowControl();
+      send.Enabled = ready; region = Rectangle.Empty; ShowControl();
       if (status == "Detenido") return;
       if (queued.Count > 0) NextQueued(); else Speak(text);
     });
@@ -203,17 +212,43 @@ partial class App : Form {
   void Undo() {
     if (busy || !Has("control") || undoWindow == IntPtr.Zero) { Say("No hay nada que pueda deshacer."); return; }
     var window = undoWindow; undoWindow = IntPtr.Zero; stopped = false;
+    if (!Windows().Contains(window) || !Undoable.Contains(ProcessName(window))) { Say("No hay nada que pueda deshacer en esa ventana."); return; }
     if (!Focus(window)) { Say("No pude volver a esa ventana."); return; }
     Say(Combo("ctrl+z")["ok"] is bool ? "Enviado Ctrl+Z: comprueba el resultado." : "No pude deshacer.");
   }
   void Stop() {  // button and Ctrl+Alt+Q: also silences and closes the microphone
     Hush(); queued.Clear(); converse.Checked = false; CloseEar();
+    CloseConfirm();
     Halt();
   }
+  void CloseConfirm() { var d = confirmBox; confirmBox = null; if (d != null && !d.IsDisposed) { try { d.DialogResult = DialogResult.No; } catch (InvalidOperationException) { } } }
+  bool ConfirmDialog(string reason, string action) {
+    bool answer = false;
+    Invoke((Action)delegate {
+      confirming = true; Speak("Necesito que confirmes en pantalla.");
+      using (var d = new Form { Text = "Freefall pide confirmación", ClientSize = new Size(460, 250), StartPosition = FormStartPosition.CenterScreen,
+                                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, TopMost = true, ShowInTaskbar = false }) {
+        var text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+          Text = "Acción de riesgo: " + reason + "\r\n\r\n" + action + "\r\n\r\n¿Permitir?" };
+        text.SetBounds(12, 12, 436, 180);
+        var no = new Button { Text = "No", DialogResult = DialogResult.No };
+        var si = new Button { Text = "Sí, permitir", DialogResult = DialogResult.Yes };
+        no.SetBounds(228, 204, 100, 30); si.SetBounds(336, 204, 112, 30);
+        d.Controls.AddRange(new Control[] { text, no, si });
+        d.AcceptButton = si; d.CancelButton = no;
+        d.FormClosed += delegate { confirming = false; };
+        confirmBox = d;
+        answer = d.ShowDialog(this) == DialogResult.Yes;
+        confirmBox = null;
+      }
+    });
+    return answer;
+  }
   void Halt() {
-    stopped = true;
+    stopped = true; ReleaseAll();
     if (!busy) return;
     var old = agent; agent = null; Kill(old);  // also aborts the model call in flight
+    ReleaseAll();
     Finish("Detenido", "Detenido por ti."); ready = false; UI(delegate { send.Enabled = false; });
     new Thread(StartAgent) { IsBackground = true }.Start();
   }
@@ -228,28 +263,27 @@ partial class App : Form {
     try {
       var type = Str(m, "type");
       if (stopped || !Has("control") || !Has(Share)) { var no = Fail("detenido o sin permiso"); no["stopped"] = true; return no; }
-      if (type == "inspect") return Inspect((Dict)m["action"]);
+      if (type == "inspect") { var q = (Dict)m["action"]; var bad = Resolve(q); return bad ?? Inspect(q); }
       if (type == "observe") return Observe(m.ContainsKey("since") ? Convert.ToDouble(m["since"]) : 0);
       if (type == "confirm") {
-        var yes = false;
-        Invoke((Action)delegate {
-          confirming = true; Speak("Necesito que confirmes en pantalla.");
-          yes = MessageBox.Show(this, "Acción de riesgo: " + Str(m, "reason") + "\r\n\r\n" + json.Serialize(m["action"]) + "\r\n\r\n¿Permitir?",
-            "Freefall pide confirmación", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-          confirming = false;
-        });
+        var yes = ConfirmDialog(Str(m, "reason"), json.Serialize(m["action"]));
         Log("Confirmación " + Str(m, "reason") + ": " + yes);
         if (yes && lastOther != IntPtr.Zero) Focus(lastOther);
         return new Dict { { "ok", yes && !stopped }, { "stopped", stopped } };
       }
       var a = (Dict)m["action"];
-      if (m.ContainsKey("expect") && Str(Inspect(a), "signature") != Str(m, "expect")) return Fail("el destino cambió antes de actuar; vuelve a mirar");
+      var missing = Resolve(a); if (missing != null) return missing;
+      var changedTarget = m.ContainsKey("expect") && (Str(m, "level") == "bajo"
+        ? !Str(m, "expect").EndsWith("|" + Native.GetForegroundWindow().ToInt64()) && Str(a, "action") != "click" && Str(a, "action") != "open"
+        : Str(Inspect(a), "signature") != Str(m, "expect"));
+      if (changedTarget) return Fail("el destino cambió antes de actuar; vuelve a mirar");
       if (Str(m, "level") == "medio") {
         Log("RIESGO MEDIO: " + Str(m, "reason") + " " + Cut(json.Serialize(a), 300));
         if (m.ContainsKey("undo") && (bool)m["undo"]) undoWindow = Native.GetForegroundWindow();
       }
       Say("· " + Str(a, "action") + " " + (a.ContainsKey("target") ? Str(a, "target") : Str(a, "combo")));
-      var result = Act(a); if (stopped) result["stopped"] = true; return result;
+      State("Trabajando · " + ProcessName(Native.GetForegroundWindow()) + " · " + Str(a, "action"));
+      var result = Act(a); result["window"] = Native.GetForegroundWindow().ToInt64(); if (stopped) result["stopped"] = true; return result;
     } catch (Exception e) { Log(e.ToString()); return Fail(e.Message); }
   }
 
@@ -265,11 +299,22 @@ partial class App : Form {
     try { return Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch (ArgumentException) { return ""; }
   }
   static string Title(IntPtr h) { var s = new StringBuilder(300); Native.GetWindowText(h, s, 300); return s.ToString(); }
+  static List<Native.RECT> VaultRects() {
+    var list = new List<Native.RECT>();
+    Native.EnumWindows((h, p) => {
+      int cloaked; Native.DwmGetWindowAttribute(h, 14, out cloaked, 4);
+      if (Native.IsWindowVisible(h) && cloaked == 0 && Vaults.Contains(ProcessName(h))) {
+        Native.RECT r; if (Native.GetWindowRect(h, out r)) list.Add(r);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
   List<IntPtr> Windows() {
     var list = new List<IntPtr>();
     Native.EnumWindows((h, p) => {
       int cloaked; Native.DwmGetWindowAttribute(h, 14, out cloaked, 4);
-      if (Native.IsWindowVisible(h) && cloaked == 0 && Title(h) != "" && !Ours(h)) list.Add(h);
+      if (Native.IsWindowVisible(h) && cloaked == 0 && Title(h) != "" && !Ours(h) && !Vaults.Contains(ProcessName(h))) list.Add(h);
       return true;
     }, IntPtr.Zero);
     return list;
@@ -278,20 +323,28 @@ partial class App : Form {
   Dict Observe(double since) {
     view = SystemInformation.VirtualScreen;
     scale = Math.Max(1.0, view.Width / 1600.0);
-    var d = new Dict();
+    var d = new Dict(); var clock = Stopwatch.StartNew();
     using (var full = new Bitmap(view.Width, view.Height)) {
-      using (var g = Graphics.FromImage(full)) g.CopyFromScreen(view.Location, Point.Empty, view.Size);
+      using (var g = Graphics.FromImage(full)) {
+        g.CopyFromScreen(view.Location, Point.Empty, view.Size);
+        foreach (var r in VaultRects()) {  // password managers: never shared with the model
+          var box = Rectangle.Intersect(view, Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+          if (box.Width > 0 && box.Height > 0) g.FillRectangle(Brushes.Black, box.X - view.X, box.Y - view.Y, box.Width, box.Height);
+        }
+      }
       using (var small = new Bitmap(full, (int)(view.Width / scale), (int)(view.Height / scale)))
       using (var stream = new MemoryStream()) {
         small.Save(stream, ImageFormat.Jpeg);
         d["jpeg"] = Convert.ToBase64String(stream.ToArray()); d["width"] = small.Width; d["height"] = small.Height;
       }
     }
+    d["capture_ms"] = clock.ElapsedMilliseconds;
     var front = Native.GetForegroundWindow();
     d["front_window"] = front.ToInt64(); d["front_title"] = Title(front); d["front_process"] = ProcessName(front);
     d["windows"] = Windows().Take(30).Select(h => new Dict { { "window", h.ToInt64() }, { "title", Cut(Title(h), 120) }, { "process", ProcessName(h) } }).ToList();
     d["focused"] = FocusedInfo();
-    d["elements"] = Elements(front);
+    clock.Restart(); d["elements"] = Elements(front); d["elements_ms"] = clock.ElapsedMilliseconds;
+    if (!region.IsEmpty) d["selected_region"] = new[] { (int)((region.X - view.X) / scale), (int)((region.Y - view.Y) / scale), (int)(region.Width / scale), (int)(region.Height / scale) };
     if (since > 0) {
       var from = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(since);
       d["files_changed"] = new[] { "downloads", "documents", "pictures", "desktop" }.SelectMany(f => Files(f).Where(x => x.LastWriteTimeUtc >= from)).Take(20)
@@ -328,10 +381,15 @@ partial class App : Form {
       var types = new[] { ControlType.Button, ControlType.Edit, ControlType.Document, ControlType.MenuItem, ControlType.ListItem,
         ControlType.TabItem, ControlType.Hyperlink, ControlType.CheckBox, ControlType.ComboBox, ControlType.TreeItem };
       var condition = new OrCondition(types.Select(t => (Condition)new PropertyCondition(AutomationElement.ControlTypeProperty, t)).ToArray());
-      foreach (AutomationElement e in AutomationElement.FromHandle(window).FindAll(TreeScope.Descendants, condition)) {
-        var r = e.Current.BoundingRectangle;
-        if (e.Current.IsOffscreen || r.IsEmpty) continue;
-        list.Add(new Dict { { "name", Cut(e.Current.Name, 80) }, { "type", e.Current.ControlType.ProgrammaticName.Replace("ControlType.", "") },
+      var cache = new CacheRequest();
+      cache.Add(AutomationElement.NameProperty); cache.Add(AutomationElement.ControlTypeProperty);
+      cache.Add(AutomationElement.BoundingRectangleProperty); cache.Add(AutomationElement.IsOffscreenProperty);
+      AutomationElementCollection all;
+      using (cache.Activate()) all = AutomationElement.FromHandle(window).FindAll(TreeScope.Descendants, condition);
+      foreach (AutomationElement e in all) {
+        var r = e.Cached.BoundingRectangle;
+        if (e.Cached.IsOffscreen || r.IsEmpty) continue;
+        list.Add(new Dict { { "name", Cut(e.Cached.Name, 80) }, { "type", e.Cached.ControlType.ProgrammaticName.Replace("ControlType.", "") },
           { "rect", new[] { (int)((r.X - view.X) / scale), (int)((r.Y - view.Y) / scale), (int)(r.Width / scale), (int)(r.Height / scale) } } });
         if (list.Count >= 120 || stopped) break;
       }
@@ -396,7 +454,7 @@ partial class App : Form {
         d["clipboard"] = Cut(clip, 4000);
       }
     }
-    d["front_process"] = ProcessName(window); d["front_title"] = Title(window); d["context"] = DialogText(window);
+    d["window"] = window.ToInt64(); d["front_process"] = ProcessName(window); d["front_title"] = Title(window); d["context"] = DialogText(window);
     d["signature"] = signature + "|" + window.ToInt64();
     return d;
   }
@@ -406,11 +464,32 @@ partial class App : Form {
     });
   }
 
+  // Turns {"name": ...} into the coordinates of the single matching control of the front window.
+  Dict Resolve(Dict a) {
+    if (Str(a, "action") != "click" || Str(a, "name") == "") return null;
+    if (view.IsEmpty) { view = SystemInformation.VirtualScreen; scale = Math.Max(1.0, view.Width / 1600.0); }
+    var found = Elements(Native.GetForegroundWindow()).Where(e => Plain(Str(e, "name")) == Plain(Str(a, "name"))).Take(2).ToList();
+    if (found.Count != 1) return Fail(found.Count == 0 ? "no encuentro ese control" : "hay varios controles con ese nombre; usa coordenadas");
+    var r = (int[])found[0]["rect"];
+    a["x"] = r[0] + r[2] / 2; a["y"] = r[1] + r[3] / 2;
+    return null;
+  }
+  Dict WaitFor(string text, int seconds) {
+    var want = Plain(text); if (want == "") return Fail("falta el texto");
+    for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < Math.Max(1, Math.Min(seconds, 20)) && !stopped; Thread.Sleep(100)) {
+      var front = Native.GetForegroundWindow();
+      if (Plain(Title(front)).Contains(want) || Elements(front).Any(e => Plain(Str(e, "name")).Contains(want))) return Ok("apareció");
+    }
+    return Fail("no apareció: " + text);
+  }
+
   // ---- actions ----
   Dict Act(Dict a) {
     if (stopped) return Fail("detenido");
     switch (Str(a, "action")) {
+      case "highlight": Highlight(Screenpoint(a, "x", "y"), 90, 90, Cut(Str(a, "label"), 40)); Thread.Sleep(900); return Ok("señalado");
       case "open": return Open(Str(a, "target"));
+      case "wait_for": return WaitFor(Str(a, "text"), Int(a, "seconds", 10));
       case "focus": return Focus(new IntPtr(Convert.ToInt64(a["window"]))) ? Ok("en primer plano") : Fail("no pude activar la ventana");
       case "close": {
         var h = new IntPtr(Convert.ToInt64(a["window"]));
@@ -436,7 +515,7 @@ partial class App : Form {
     if (Native.GetForegroundWindow() != h) {
       Key(0x12, 0, false); Key(0x12, 0, true);  // a tap of Alt lets SetForegroundWindow succeed
       Native.SetForegroundWindow(h);
-      Thread.Sleep(250);
+      for (int i = 0; i < 25 && Native.GetForegroundWindow() != h; i++) Thread.Sleep(10);
     }
     return Native.GetForegroundWindow() == h;
   }
@@ -464,12 +543,12 @@ partial class App : Form {
     var before = Windows(); var front = Native.GetForegroundWindow();
     try { Process.Start(what); }
     catch (System.ComponentModel.Win32Exception) { return Fail("no encontrado; prueba con la tecla win y escribe su nombre"); }
-    for (int i = 0; i < 40 && !stopped; i++) {
-      Thread.Sleep(250);
+    for (int i = 0; i < 200 && !stopped; i++) {
+      Thread.Sleep(50);
       var fresh = Windows().FirstOrDefault(h => !before.Contains(h));
-      if (fresh != IntPtr.Zero) { Thread.Sleep(700); Focus(fresh); return Ok("ventana nueva: " + Title(fresh) + " (" + ProcessName(fresh) + ")"); }
+      if (fresh != IntPtr.Zero) { Focus(fresh); Thread.Sleep(150); return Ok("ventana nueva: " + Title(fresh) + " (" + ProcessName(fresh) + ")"); }
       var now = Native.GetForegroundWindow();
-      if (i > 3 && now != front && !Ours(now)) return Ok("en primer plano: " + Title(now) + " (" + ProcessName(now) + ")");
+      if (i > 15 && now != front && !Ours(now)) return Ok("en primer plano: " + Title(now) + " (" + ProcessName(now) + ")");
     }
     return Ok("lanzado, pero no apareció ninguna ventana nueva: comprueba la pantalla");
   }
@@ -482,8 +561,11 @@ partial class App : Form {
     bool extended = vk >= 0x21 && vk <= 0x2E || vk == 0x5B;
     i.u.ki = new Native.KEYBDINPUT { vk = vk, scan = scan, flags = (uint)((up ? 2 : 0) | (unicode ? 4 : 0) | (extended ? 1 : 0)) };
     Send1(i);
+    lock (HeldGate) { if (!unicode) { if (up) down.Remove(vk); else down.Add(vk); } }
   }
-  static void Press(uint flags, int data = 0) { var i = new Native.INPUT { type = 0 }; i.u.mi = new Native.MOUSEINPUT { flags = flags, data = data }; Send1(i); }
+  static void Press(uint flags, int data = 0) { var i = new Native.INPUT { type = 0 }; i.u.mi = new Native.MOUSEINPUT { flags = flags, data = data }; Send1(i);
+    lock (HeldGate) { if (flags == 2 || flags == 8) buttons |= flags; else if (flags == 4) buttons &= ~2u; else if (flags == 16) buttons &= ~8u; }
+  }
 
   Point Screenpoint(Dict a, string x, string y) { return new Point(view.X + (int)(Int(a, x, 0) * scale), view.Y + (int)(Int(a, y, 0) * scale)); }
   Dict Mouse(Dict a) {
@@ -491,9 +573,11 @@ partial class App : Form {
     var p = Screenpoint(a, "x", "y");
     if (!view.Contains(p)) return Fail("fuera de la pantalla");
     StepAside(p);
-    Thread.Sleep(100);
-    if (stopped) return Fail("detenido");
     Native.SetCursorPos(p.X, p.Y);
+    Highlight(p, 44, 44, "");
+    Thread.Sleep(40);
+    if (UserMoved(p)) { Thread.Sleep(2000); return Fail("el usuario está usando el ratón; vuelve a mirar antes de actuar"); }
+    if (stopped) return Fail("detenido");
     var kind = Str(a, "action");
     if (kind == "scroll") Press(0x800, Math.Max(-20, Math.Min(20, Int(a, "amount", -3))) * 120);
     else if (kind == "drag") {
@@ -503,9 +587,9 @@ partial class App : Form {
       finally { Press(4); }
     } else {
       bool right = Str(a, "button") == "right";
-      for (int i = 0; i < Math.Max(1, Math.Min(3, Int(a, "count", 1))) && !stopped; i++) { Press(right ? 8u : 2u); Press(right ? 16u : 4u); Thread.Sleep(60); }
+      for (int i = 0; i < Math.Max(1, Math.Min(3, Int(a, "count", 1))) && !stopped; i++) { Press(right ? 8u : 2u); Press(right ? 16u : 4u); Thread.Sleep(30); }
     }
-    Thread.Sleep(400);
+    Thread.Sleep(80);
     return Ok("hecho en " + Title(Native.GetForegroundWindow()));
   }
 
@@ -513,14 +597,16 @@ partial class App : Form {
     var window = Native.GetForegroundWindow();
     if (window == IntPtr.Zero || Ours(window)) return Fail("activa primero la ventana de destino");
     if (text.Length > 1500) return Fail("máximo 1500 caracteres por acción");
+    var mouse = Cursor.Position; var sent = 0;
     foreach (var c in text.Replace("\r\n", "\n")) {
       if (stopped) return Fail("detenido");
+      if (UserMoved(mouse)) return Fail("el usuario intervino; dejé de escribir");
       if (Native.GetForegroundWindow() != window) return Fail("cambió la ventana mientras escribía");
       if (c == '\n' || c == '\t') { ushort vk = (ushort)(c == '\n' ? 13 : 9); Key(vk, 0, false); Key(vk, 0, true); }
       else { Key(0, c, false, true); Key(0, c, true, true); }
-      Thread.Sleep(8);
+      if (++sent % 20 == 0) Thread.Sleep(5);
     }
-    Thread.Sleep(300);
+    Thread.Sleep(60);
     return Ok("escrito; campo enfocado: " + Cut(Str(FocusedInfo(), "value"), 400));
   }
 
@@ -541,7 +627,7 @@ partial class App : Form {
     var held = new List<ushort>();
     try { foreach (var k in keys) { if (stopped) return Fail("detenido"); Key(k, 0, false); held.Add(k); } }
     finally { held.Reverse(); foreach (var k in held) Key(k, 0, true); }
-    Thread.Sleep(400);
+    Thread.Sleep(keys.Contains(0x5B) ? 300 : 70);
     return Ok("pulsado; delante: " + Title(Native.GetForegroundWindow()));
   }
 
@@ -559,7 +645,9 @@ partial class App : Form {
         check("escribe y lo verifica leyendo el campo", Str(FocusedInfo(), "value").Contains("hola freefall ñ 123"));
         TypeText("\nsegunda instrucción");
         check("instrucciones consecutivas", Str(FocusedInfo(), "value").Contains("segunda instrucción"));
-        Open("chrome"); Thread.Sleep(2000);
+        Open("chrome");
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < until && !Windows().Any(w => ProcessName(w) == "chrome")) Thread.Sleep(200);
         check("abre Chrome", Windows().Any(w => ProcessName(w) == "chrome"));
         check("vuelve al Bloc de notas", Focus(notepad) && ProcessName(Native.GetForegroundWindow()) == "notepad");
         check("captura de pantalla", Str(Observe(0), "jpeg").Length > 1000);

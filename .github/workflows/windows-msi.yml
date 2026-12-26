@@ -1,5 +1,13 @@
 name: windows-msi
 on:
+  pull_request:
+    paths:
+      - "clients/windows/**"
+      - "src/freefall/agent.py"
+      - "src/freefall/web.py"
+      - "src/freefall/risk.py"
+      - "scripts/brain-lock-windows.txt"
+      - ".github/workflows/windows-msi.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -83,7 +91,8 @@ jobs:
             $voice = "$env:RUNNER_TEMP\voicetest.txt"
             $vt = Start-Process "$env:ProgramFiles\Freefall\Freefall.exe" -ArgumentList "--voicetest `"$voice`"" -PassThru -Wait
             Get-Content $voice
-            if ($vt.ExitCode -ne 0) { throw "voice self-test failed" }
+            if ($vt.ExitCode -eq 2) { Write-Host "::warning::voice self-test skipped: the runner has no Spanish voice or recognizer" }
+            elseif ($vt.ExitCode -ne 0) { throw "voice self-test failed" }
           } catch { Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait; throw }
           $log = "$env:LOCALAPPDATA\Freefall\app.log"
           Remove-Item $log -ErrorAction SilentlyContinue

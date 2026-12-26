@@ -262,7 +262,7 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
 }
 # The desktop window, built by the .NET Framework compiler Windows ships.
 $Csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $Csc /nologo /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/lib:$(Join-Path (Split-Path $Csc) 'WPF')" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll /r:System.Speech.dll "/out:$(Join-Path $Stage 'Freefall.exe')" (Join-Path $Here "Freefall.cs") (Join-Path $Here "Voice.cs")
+& $Csc /nologo /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/lib:$(Join-Path (Split-Path $Csc) 'WPF')" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll /r:System.Speech.dll "/out:$(Join-Path $Stage 'Freefall.exe')" (Join-Path $Here "Freefall.cs") (Join-Path $Here "Voice.cs") (Join-Path $Here "Ui.cs")
 if ($LASTEXITCODE -ne 0) { throw "cannot build Freefall.exe" }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 # The installer's license page needs RTF: the LICENSE text, escaped, one

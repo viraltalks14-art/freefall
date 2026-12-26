@@ -84,6 +84,7 @@ def level(action, ctx, **kw):
 def test_normal_work_runs_without_any_confirmation():
     model = Model([{"action": "open", "target": "chrome"}], [{"action": "keys", "combo": "ctrl+l"},
                   {"action": "type", "text": "recetas\n"}, {"action": "click", "x": 1, "y": 1}],
+                  [{"action": "click", "x": 1, "y": 1}],  # asked again: the screen had changed
                   [{"action": "keys", "combo": "ctrl+shift+n"}, {"action": "close", "window": 5}], [{"action": "done"}],
                   verdict("verified"))
     (status, _), sent = run(model)
@@ -198,6 +199,23 @@ def test_dangerous_effects_still_ask():
         assert level({"action": "type", "text": text}, {"front_process": "powershell"}) == "alto", text
 
 
+def test_stop_while_confirming_is_reported_as_stopped():
+    async def window(m):
+        if m["type"] == "confirm":
+            return {"ok": False, "stopped": True}
+        return {"ok": True, "front_process": "notepad", "elements": []}
+
+    status, _ = asyncio.run(Agent(Model([{"action": "keys", "combo": "shift+delete"}]), window).run("borra"))
+    assert status == "Detenido"
+
+
+def test_password_managers_are_never_touched():
+    for kind in ("click", "type", "keys"):
+        action = {"action": kind, "text": "x", "combo": "ctrlc"}
+        assert level(action, {"front_process": "keepassxc"}) == "alto"
+    assert not risk_of({"action": "files", "folder": "downloads"}, {"front_process": "keepassxc"})
+
+
 def test_voice_note_reaches_model_but_history_keeps_the_words(tmp_path):
     model = Model([{"action": "reply", "text": "vale"}])
     async def window(m):
@@ -206,3 +224,107 @@ def test_voice_note_reaches_model_but_history_keeps_the_words(tmp_path):
     asyncio.run(Agent(model, window, tmp_path / "h.jsonl").run("oye abre eso", True))
     assert "Dictada por voz" in model.seen[0][1].content
     assert json.loads((tmp_path / "h.jsonl").read_text("utf-8"))["user"] == "oye abre eso"
+
+
+def test_research_reads_the_web_without_touching_the_desktop(monkeypatch):
+    from freefall import web
+
+    monkeypatch.setattr(web, "search", lambda q: "Tienda | https://example.com | 10 euros")
+    model = Model([{"action": "search", "query": "precios"}], [{"action": "reply", "text": "10 euros"}])
+    result, sent = run(model, "busca precios")
+    assert result == ("Respuesta", "10 euros") and not acts(sent)
+    assert "10 euros" in model.seen[1][1].content
+
+
+def test_research_asks_before_sending_private_data(monkeypatch):
+    from freefall import web
+
+    monkeypatch.setattr(web, "search", lambda q: 1 / 0)
+    model = Model([{"action": "search", "query": "ana.perez@gmail.com"}])
+    result, sent = run(model, "busca cosas")
+    assert result[0] == "Detenido por seguridad" and sent[-1]["type"] == "confirm"
+
+
+def test_web_refuses_local_addresses_and_parses_results():
+    from freefall import web
+
+    for url in ("http://127.0.0.1/", "file:///etc/passwd", "http://192.168.1.1/"):
+        try:
+            web.check_url(url)
+            raise AssertionError(url)
+        except ValueError:
+            pass
+    page = '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.es%2F">A <b>B</b></a><a class="result__snippet" href="x">c</a>'
+    assert web.results_of(page) == "A B | https://a.es/ | c"
+
+
+BATCH = [{"action": "open", "target": "notepad"}, {"action": "type", "text": "hola"}]
+
+
+def test_batch_runs_without_asking_the_model_between_actions():
+    model = Model(BATCH + [{"action": "done"}], verdict("verified"))
+    (status, _), sent = run(model)
+    assert status == "Completado y verificado" and acts(sent) == ["open", "type"] and len(model.seen) == 2
+
+
+def test_batch_drops_old_coordinates_after_the_screen_changes():
+    model = Model([{"action": "open", "target": "notepad"}, {"action": "click", "x": 1, "y": 1}],
+                  [{"action": "reply", "text": "vale"}], verdict("verified"))
+    _, sent = run(model)
+    assert acts(sent) == ["open"]
+
+
+def test_fast_mode_uses_no_model_and_complex_orders_do():
+    from freefall import fast
+
+    model = Model()
+    (status, _), sent = run(model, "Abre Chrome, por favor")
+    assert status == "Hecho" and acts(sent) == ["open"] and not model.seen
+    assert fast.route("abre chrome y busca precios") is None and fast.route("escribe un poema") is None
+
+
+def test_fast_mode_still_asks_before_pasting_into_a_shell():
+    async def window(m):
+        assert m["type"] != "act"
+        return {"ok": m["type"] == "inspect", "front_process": "powershell", "clipboard": "del /s x"}
+
+    assert asyncio.run(Agent(Model(), window).run("pega"))[0] == "Detenido por seguridad"
+
+
+def test_first_action_runs_before_the_reply_ends_and_stop_ends_the_batch():
+    events = []
+
+    class Slow:
+        async def stream(self, messages, images=()):
+            yield json.dumps(BATCH[0])
+            await asyncio.sleep(0.2)
+            events.append("fin del modelo")
+            yield json.dumps(BATCH[1])
+
+    async def window(m):
+        if m["type"] == "act":
+            events.append(m["action"]["action"])
+            return {"ok": True, "stopped": True}
+        return {"ok": True}
+
+    assert asyncio.run(Agent(Slow(), window).run("haz algo"))[0] == "Detenido"
+    assert events == ["open"]
+
+
+def test_percentiles():
+    from freefall import timings
+
+    lines = [f'x TIMING {{"name": "a", "ms": {i}}}' for i in range(1, 101)]
+    assert timings.summary(lines) == {"a": (100, 50.0, 95.0)}
+
+
+def test_batch_stops_if_another_window_takes_over():
+    model = Model(BATCH + [{"action": "keys", "combo": "enter"}], [{"action": "fail", "reason": "x"}])
+    sent = []
+
+    async def window(m):
+        sent.append(m)
+        return {"ok": True, "window": 2 if m["type"] == "inspect" and m["action"]["action"] == "keys" else 1}
+
+    asyncio.run(Agent(model, window).run("escribe algo"))
+    assert acts(sent) == ["open", "type"]

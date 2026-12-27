@@ -5,6 +5,7 @@ provider, dry run, no real input."""
 import asyncio
 import json
 
+from test_server import blocked
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import MAX_MEMORY_CHARS, MEMORY_END, MEMORY_START, insert_text, memory_hint
 
@@ -122,10 +123,9 @@ def test_insert_waits_for_the_user_when_the_gate_asks(monkeypatch):
     async def run():
         async with client("background") as (ws, s):
             await send(ws, "answer.insert", text="Pay the invoice now")
-            assert (await until(ws, "computer.safety.finished"))["outcome"] == "confirm"
-            q = await until(ws, "confirm.request")
-            assert q["summary"] == 'type "Pay the invoice now"'
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            q = await blocked(ws)
+            assert q["summary"] == 'type "Pay the invoice now" (risk 0.90 >= 0.6)'
+            assert (await until(ws, "computer.safety.finished"))["outcome"] == "block"
             assert "denied" in (await asyncio.wait_for(s.job, 3))[-1]
             await until(ws, "error", code="insert")
             assert not s.acted

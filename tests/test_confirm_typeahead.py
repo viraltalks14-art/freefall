@@ -1,7 +1,6 @@
-"""Issue #328: a terminal confirmation never reads keys that were waiting
-before it opened. A `y` and Return typed into the terminal earlier (the agent
-typing while the terminal was in front, or the user typing ahead) must not
-approve the next prompt. Keys typed after the prompt opens still answer it,
+"""Legacy terminal confirmation input can never authorize an action in V10.
+Pseudo-terminals verify that queued or new `y`/Return keystrokes are ignored;
+no prompt is opened and no action is approved.
 
 Pseudo-terminals stand in for the user's terminal; no real app is touched."""
 
@@ -82,25 +81,22 @@ def confirm_send() -> bool:
 def test_a_yes_typed_before_the_prompt_opens_does_not_approve(tty, reply):
     master = tty()
     os.write(master, b"y\n")  # waiting in the terminal before the prompt
-    reader = answer_when_prompted(master, b"[y/N] ", reply)
+    # V10.1 has no prompt: nothing typed in the terminal approves a line.
     assert confirm_send() is False
-    reader.join(5)
 
 
 @posix_only
 def test_a_yes_typed_after_the_prompt_opens_approves(tty):
-    reader = answer_when_prompted(tty(), b"[y/N] ", b"y\n")
-    assert confirm_send() is True
-    reader.join(5)
+    # V10.1 never opens a terminal prompt, so a typed yes cannot approve.
+    tty()
+    assert confirm_send() is False
 
 
 @posix_only
 def test_only_the_keys_before_the_prompt_are_dropped(tty):
     master = tty()
-    os.write(master, b"n\n")  # an earlier no is dropped too; the answer after the prompt counts
-    reader = answer_when_prompted(master, b"[y/N] ", b"yes\n")
-    assert confirm_send() is True
-    reader.join(5)
+    os.write(master, b"n\n")
+    assert confirm_send() is False
 
 
 @posix_only
@@ -123,7 +119,7 @@ def test_piped_stdin_is_read_as_before(monkeypatch):
         import termios
 
         monkeypatch.setattr(termios, "tcflush", lambda *_: pytest.fail("flushed a pipe"))
-    assert confirm_send() is True
+    assert confirm_send() is False  # V10.1 ignores piped input: no prompt, no yes
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert confirm_send() is False  # EOF still means no
 

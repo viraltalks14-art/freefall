@@ -18,6 +18,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Callable, Iterable, Protocol, TextIO
 
+from .. import trust
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
@@ -193,7 +194,7 @@ TEXT_ROLES = {
 }
 # A client refused a line with `secure_field`: the focus is a password field,
 # or the client could not read it (it fails closed).
-SECURE_FOCUS_REASON = "always asks: credentials: the focused field is a password field, or could not be read"
+SECURE_FOCUS_REASON = "credential field is protected; typing was blocked without retry"
 
 
 def typed_kind(reason: str | None) -> str:
@@ -1433,7 +1434,7 @@ class Brain:
             out += self._focused()
         elif v == "type":
             # One word typed into a password, sign-in, signature or card
-            # field always asks (SafetyGate.always_ask), so that field is
+            # field is blocked by policy (SafetyGate.always_ask), so that field is
             # the target even without a space to press anything.
             out += [f for f in self._focused() if always_ask_target(f, screen, weak=True)]
         targets = [e for e in out if e]
@@ -1493,12 +1494,17 @@ class Brain:
         return {"targets": targets, "held": held, "app": app, "screen": screen, "blind": blind}
 
     def _secure_focus_asks(self, cmd: Command, v: Verdict) -> Verdict:
-        """Space or Return into a password field the client found (it
-        refused typing there) asks, whatever the confirmations setting."""
+        """Block Space/Return in a field the client identified as credentials.
+
+        V10 has no interactive approval path: a secure field is never typed
+        into automatically, and the block is structured and non-modal.
+        """
         if self._secure_focus and v.action != "deny" and not v.force and presses_focus(cmd):
             if command_element(cmd) is None:
-                why = SECURE_FOCUS_REASON
-                return Verdict("confirm", why, v.risk, v.decision_ms, v.backend, force=True)
+                return Verdict(
+                    "deny", SECURE_FOCUS_REASON, v.risk, v.decision_ms, v.backend,
+                    force=True, policy_block=True, critical=True,
+                )
         return v
 
     def reads_tables(self) -> bool:
@@ -1696,68 +1702,23 @@ class Brain:
         self._finish_timing(timing)
 
     async def _finalize(self, cmd: Command, assessed: Verdict) -> Verdict:
-        """gate.finalize. In the CLI the user answers a confirmation at the
-        terminal, and the input monitor sees those keys: while the prompt is
-        open they are the answer, not a takeover (`interrupt`)."""
-        confirm = self.gate.confirm
-        if confirm is None or self.cfg.app_client:
-            return await self.gate.finalize(cmd, assessed)
+        """Resolve the verdict with the one central policy.
 
-        async def answered(c: Command, v: Verdict) -> bool:
-            ok = False
-            try:
-                ok = bool(await self._ask_terminal(confirm, c, v))
-                return ok
-            finally:
-                # The run log says a confirmation was asked and how it was
-                # answered (the e2e suite's "asked and stopped" check).
-                self._log("confirm_asked", line=c.as_written, ok=ok)
-
-        self.gate.confirm = answered
-        try:
-            return await self.gate.finalize(cmd, assessed)
-        finally:
-            self.gate.confirm = confirm
-
-    async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
-        """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
-        it is open the keys the user types are the answer, not a takeover."""
-        self._answering = True
-        self._asked_t = time.monotonic()
-        try:
-            if self.front_app is not None:
-                # Every prompt records the app in front again (an approved
-                # click may have brought another app forward since the
-                # last one), unless that is the app the user answered the
-                # last prompt in: then the terminal is still in front and
-                # the target recorded before stays. Not readable: no
-                # target, and the next keyboard line is refused.
-                front = await asyncio.to_thread(self.front_app.front_pid)
-                if front is None or front != self._answered_in:
-                    self._refocus_target = front
-                    self._target_pending = False
-            ok = await confirm(c, v)
-        finally:
-            self._answering = False
-            self._answered_t = time.monotonic()
-            if self.front_app is not None:
-                self._refocus_due = True
-                self._answered_in = None
-        if self.front_app is not None:
-            self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
-        return ok
+        V10.1: no terminal question and no confirmation callback. Critical
+        actions are blocked and ambiguous ones are refused; both are logged
+        non-modally by the gate's caller.
+        """
+        return await self.gate.finalize(cmd, assessed)
 
     async def _ask_to_adopt(self, cmd: Command, pid: int) -> str | None:
-        """A click is pending and an app that is neither the old target nor
-        the terminal is in front: it may be the app the click brought, or one
-        that came forward on its own (a Gatekeeper or update dialog). Ask the
-        user, through the terminal prompt, before typing into it. Returns None
-        on a yes (the prompt re-recorded the target and the app answered in,
-        as any prompt does), else the reason the line is refused: no terminal
-        prompt here, an unreadable bundle id, a system agent on the floor list
-        (`ADOPT_NEVER`, refused without asking), or a no."""
-        confirm = self.gate.confirm
-        if confirm is None or self.cfg.app_client or self.front_app is None:
+        """A click is pending and another app came forward.
+
+        V10.1 removes the terminal confirmation that used to ask whether to
+        type into it. An unknown app is ambiguous: refuse the keyboard line
+        without a dialog and let the model look again. Returns None only when
+        there is nothing to confirm (no front app reader), else the refusal.
+        """
+        if self.cfg.app_client or self.front_app is None:
             return "adopt_cannot_ask"
         bundle = await asyncio.to_thread(self.front_app.bundle_id, pid)
         if bundle is None:
@@ -1765,30 +1726,10 @@ class Brain:
         if bundle.lower() in ADOPT_NEVER:
             self._log("refocus", line=cmd.verb, result="adopt_never", bundle=bundle)
             return "adopt_never"
-        name = await asyncio.to_thread(self.front_app.app_name, pid) or bundle
-        verdict = Verdict("confirm", reason=f'the click brought "{name}" ({bundle}) forward; type into it?')
-        self._log("refocus", line=cmd.verb, result="adopt_ask", bundle=bundle)
-        # The prompt records the app in front when it opens as the target, as
-        # every prompt does. Only an explicit yes that still names this app
-        # may keep it: on a no, a timeout, EOF, Ctrl+C, an exception, or a
-        # yes after the app in front changed (`adopt_changed`), the target
-        # is dropped. A refusal can become "skipped: interrupted" (mouse input
-        # while answering) and the run goes on: the next keyboard line before
-        # a new prompt must then be refused (`no_target`), never sent to it.
-        adopted = False
-        try:
-            if not await self._ask_terminal(confirm, cmd, verdict):
-                return "adopt_declined"
-            target, answered_in = self._refocus_target, self._answered_in
-            if self._target_pending or target != pid or answered_in is None or target == answered_in:
-                return "adopt_changed"
-            adopted = True
-            return None
-        finally:
-            if not adopted:
-                self._refocus_target = None
-                self._target_pending = False
-                self._log("refocus", line=cmd.verb, result="adopt_target_dropped")
+        self._log("refocus", line=cmd.verb, result="adopt_blocked", bundle=bundle)
+        self._refocus_target = None
+        self._target_pending = False
+        return "adopt_unconfirmed"
 
     async def _refocus(self, cmd: Command) -> str | None:
         """Issue #236: before the first keyboard line after a terminal
@@ -2105,6 +2046,18 @@ class Brain:
                 self._planned_held.discard("mouse")  # the button never went down
             self._not_run(cmd)  # the planned focus never happened
             why = "not sent again: the user did not confirm a second send" if resend else f"{cmd.verb} denied"
+            if not trust.is_active():
+                self.killswitch.trigger(trust.REVOKED_REASON)
+                return
+            if self._recoverable(verdict) and not resend:
+                # Blocked by policy, nobody said no: drop the rest of this reply
+                # (it depends on this line) and let the model try another way.
+                self._refused_turn = True
+                self.feedback.append(
+                    f"{cmd.as_written} was not run ({verdict.reason}). The rest of that reply was skipped. "
+                    "Look at the screen again and use another safe way; never retry a blocked critical action."
+                )
+                return
             if resend:
                 timing.extra["stop_reason"] = why  # the app's stop says so too
             self._stop_on_refused(cmd, why)  # after the let-go above, which a stop would skip
@@ -2174,37 +2127,24 @@ class Brain:
                     self._skip_stopped(cmd, timing, held, typed_state)
                     return
         if res.error and res.error.startswith(SECURE_FIELD) and not verdict.confirmed:
-            # The client found a password field the brain could not name (it
-            # refuses to type there without a yes, and posted nothing). Ask
-            # the user, whatever the confirmations setting, then send the
-            # line again with the yes.
+            # The client found a protected credential field after the initial
+            # focus attempt. Never retry by typing into it and never ask the
+            # user. Keep the secret out of logs, mark the focus as protected
+            # so a following Return/Space is blocked too, and let the normal
+            # error path stop this dependent action sequence.
             remember_typed(cmd.args.get("text"), "password")
-            self.print(f"  {cmd.raw}: the client says the focused field is or may be a password field, asking first")
-            self._log("secure_field_ask", line=cmd.raw)
-            self._secure_focus = True  # Space and Return there ask too
+            self._secure_focus = True
+            self.print(f"  {cmd.raw}: credential field detected; blocked without retry")
+            self._log("secure_field_blocked", line=cmd.raw)
+            self.feedback.append(
+                f"{cmd.as_written} was blocked because the destination is a credential field. "
+                "Do not retry typing there. Continue only with a different, non-sensitive target."
+            )
             self._restore_gate(held, typed_state)
-            await self._start_retry(cmd, frame)
-            verdict = await self._finalize(cmd, Verdict("confirm", SECURE_FOCUS_REASON, force=True))
+            verdict = Verdict(
+                "deny", SECURE_FOCUS_REASON, force=True, policy_block=True, critical=True
+            )
             timing.extra["verdict"] = verdict.action
-            if verdict.action == "deny":
-                res = ExecResult(cmd, error=f"denied: {verdict.reason}")
-            elif self._stopping():
-                self._skip_stopped(cmd, timing, held, typed_state)
-                return
-            elif refocus_error := await self._refocus(cmd):  # the question took time
-                self._restore_gate(held, typed_state)
-                res = ExecResult(cmd, error=refocus_error)
-            elif self._stopping():
-                self._skip_stopped(cmd, timing, held, typed_state)
-                return
-            elif refocus_error := await self._still_in_front(cmd):
-                self._restore_gate(held, typed_state)
-                res = ExecResult(cmd, error=refocus_error)
-            else:
-                res = await self.executor.execute(_flagged(cmd, verdict), frame)
-                if res.error == STOPPED_BEFORE_SEND:
-                    self._skip_stopped(cmd, timing, held, typed_state)
-                    return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -2248,8 +2188,8 @@ class Brain:
             status = f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
-        if verdict.action == "confirm":
-            status += ", would ask user" if self.cfg.dry_run else ""
+        # No user-confirmation state exists in V10; a confirm verdict is
+        # resolved to a non-modal BLOCK/UNCERTAIN before reaching execution.
         self._note_element(cmd, status)
         self._report(cmd, res.events, verdict, timing)
         if res.error is None and cmd.verb in MUTATING:
@@ -2292,6 +2232,10 @@ class Brain:
         sent (server/dispatch.py covered). An unacknowledged line went out and
         may have run, so it counts too. Otherwise a refused line posted nothing."""
         return error == NO_ACKNOWLEDGEMENT
+
+    def _recoverable(self, verdict: Verdict) -> bool:
+        """The central policy blocked it (no user answered no)."""
+        return self.stops_on_refused_line and verdict.policy_block
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -2376,7 +2320,7 @@ class Brain:
         gate = verdict.action
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
-        if verdict.fast or verdict.action == "confirm":
+        if verdict.fast or verdict.action == "deny":
             gate += f" [{verdict.reason}]"
         evs = " ".join(e.describe() for e in events if e.kind != "sleep")
         if self.cfg.show_events and evs:
@@ -3298,11 +3242,11 @@ class Brain:
         self._sent = [(0, key) for _, key in earlier._sent] + self._sent
 
     def _resend_verdict(self, cmd: Command, v: Verdict, sends: tuple[str, str, str] | None) -> Verdict:
-        """A send asks the user first, even with confirmations off, when an
-        earlier turn already sent (a model that did not see its message go
-        through sends it again, public #95), or when the same send to the
-        same target already ran in this task, approved or not. Typing the
-        text and then pressing Return in one turn is one send."""
+        """Block a duplicate send even in autonomous mode when an earlier
+        turn already sent it (a model that did not see its message go through
+        retries, public #95), or when the same send to the same target already
+        ran in this task. Typing the text and pressing Return in one turn is
+        one send. No approval dialog is opened."""
         if sends is None or v.action == "deny":
             return v
         earlier = [t for t, _ in self._sent if t < self._turn_no]
@@ -3313,10 +3257,9 @@ class Brain:
             reason = f"sends again: the same message to the same place was already sent in turn {same[0]}"
         else:
             reason = f"sends again: a message was already sent in turn {earlier[0]} of this task"
-        self.print(f"  {cmd.raw}: {reason}, asking")
+        self.print(f"  {cmd.raw}: {reason}, bloqueado para evitar un envío duplicado")
         if v.force:
-            # It already always asks (credentials, a signature, a payment):
-            # keep that reason first, it is the stronger one.
+            # Preserve the stronger critical reason; the central gate blocks it.
             return replace(v, action="confirm", reason=f"{v.reason}; {reason}")
         return Verdict("confirm", reason, v.risk, v.decision_ms, v.backend, force=True)
 

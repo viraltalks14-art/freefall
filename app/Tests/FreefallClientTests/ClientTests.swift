@@ -474,10 +474,10 @@ import Testing
         #expect(ex.held.isEmpty)
     }
 
-    /// New defaults: Background (acting), the whole screen, confirmations on.
-    @Test func sessionDefaultsAreBackgroundScreenAndConfirm() {
+    /// Defaults: Background (acting), the whole screen and autonomous actions.
+    @Test func sessionDefaultsAreBackgroundScreenAndAutonomous() {
         let c = SessionConfig()
-        #expect(c.mode == .background && c.captureMode == .screen && c.confirmations)
+        #expect(c.mode == .background && c.captureMode == .screen && !c.confirmations)
         #expect(!c.isPrivate && !c.interruptsOnInput)  // your own input does not stop Background
         var priv = SessionConfig()
         priv.targetApp = "FixtureApp"

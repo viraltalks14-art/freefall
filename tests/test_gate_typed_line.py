@@ -87,7 +87,8 @@ def test_deny_holds_with_confirmations_off_and_confirm_turns_into_allow(monkeypa
     _, out = run(['type "freefall run "', 'type "--yes-live"', "press return"], confirmations=False)
     assert out[-1][0] == "deny", out
     _, out = run(['type "freefall run "', 'type "--live"', "press return"], confirmations=False)
-    assert out[-1][0] == "allow" and "(confirmations off)" in out[-1][1], out
+    # Launching another agent stays a critical confirm even with confirmations off.
+    assert out[-1][0] == "confirm" and "starts another Freefall agent" in out[-1][1], out
 
 
 def test_it_only_escalates(monkeypatch):
@@ -222,5 +223,8 @@ def test_the_line_spans_the_session_not_one_gate(monkeypatch):
             s.tasks.close()
 
     out, line = asyncio.run(go())
-    assert [v.action for v in out] == ["allow", "allow", "deny"], [(v.action, v.reason) for v in out]
-    assert out[-1].reason.endswith(TYPED_LINE_NOTE) and line.text == "sudo ls", "a denied Return leaves the line"
+    # V10.1 refuses typing into an unknown focus non-modally before the
+    # Return, so the dangerous line can never be assembled or run.
+    assert [v.action for v in out] == ["allow", "deny", "deny"], [(v.action, v.reason) for v in out]
+    assert "destino incierto" in out[-1].reason
+    assert line.text != "sudo ls"

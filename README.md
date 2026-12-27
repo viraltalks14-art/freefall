@@ -160,7 +160,7 @@ flowchart LR
     D{Decision model<br/>for me? done? risky?} --> P
     P[Planner model<br/>one command per line] -->|each line as it is written| G
     D --> G
-    G[Safety gate<br/>rules, risk, confirmation] --> E[Executor<br/>mouse and keyboard]
+    G[Central safety policy<br/>allow, block, uncertainty, error] --> E[Executor<br/>mouse and keyboard]
     E --> M[Your Mac]
     M -->|fresh frames| S
     U[You: Esc twice,<br/>mouse or keyboard] -.->|stop or pause| E
@@ -195,7 +195,7 @@ flowchart LR
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall bench` measures capture and provider latency.
 - **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
-- **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
+- **Out of your way.** The app acts in Background mode by default. Routine actions run automatically; critical actions and uncertain targets are blocked without an internal approval dialog. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
 
 ## Command line
 
@@ -257,7 +257,7 @@ freefall doctor --stt whisper-local --stt-language es   # does the local server 
 
 Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...).
 
-Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never turn confirmations off. Up to 10 apps, 5 notes each; stored in `~/.freefall/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
+Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never change the central safety policy. Up to 10 apps, 5 notes each; stored in `~/.freefall/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
 
 ```bash
 freefall notes add Mail "Sign emails with 'Best, Sam'"
@@ -270,7 +270,7 @@ freefall notes remove Mail                                             # or: fre
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
-- **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
+- **Same safety.** Every action goes through the same central policy as the rest of Freefall. Routine, unambiguous work runs without internal permission prompts; critical actions and uncertain targets are blocked automatically. Dry-run, Background and Drive modes use the same policy, and Esc twice stops everything. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
@@ -342,13 +342,9 @@ If screen capture cannot start, the overlay says why. Check Screen Recording for
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
 | Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
-In Drive and Dry-run, moving the mouse or typing can interrupt a request while the model is still planning. Use the confirmation prompt normally when Freefall asks for approval.
+In Drive and Dry-run, moving the mouse or typing can interrupt a request while the model is still planning. Routine work does not pause for internal permission prompts; critical or uncertain actions are blocked automatically.
 
-In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
-
-<p align="center">
-  <img src="assets/freefall-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Freefall companion waits on the Search button." width="600">
-</p>
+In every mode, **Esc twice** within one second stops everything. Freefall does not open per-action approval pills: its central safety policy blocks critical actions and uncertain targets automatically.
 
 The companion shows what Freefall is doing at a glance:
 
@@ -427,7 +423,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply is blocked rather than run, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
@@ -550,7 +546,7 @@ A local model keeps it all on your Mac. Settings > Privacy switches between the 
 Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
-- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first, and so do quitting an app and closing a window or tab. Settings > Safety turns these confirmations off; logins, signatures and payments still always ask, and so do the keyboard shortcuts that quit an app or close a window or tab (Cmd+Q and Cmd+W; on Windows and Linux Alt+F4, Ctrl+F4, Ctrl+W and Ctrl+Q). The always-ask rule for logins, signatures and payments shipped in v0.3.1 (23 Dec 2026).
+- **Routine actions run autonomously.** Opening apps, navigating, reading, typing ordinary text, editing local project files and other unambiguous low-risk work do not trigger internal permission dialogs. Critical actions (payments, transfers, purchases, irreversible or mass deletion, security changes, credentials, signatures and sensitive external publication) are blocked automatically and logged; uncertain targets are not acted on. This policy does not bypass Windows UAC, macOS privacy permissions or external sign-in requirements. Esc twice stops a running task.
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent. The Mac app and the Windows and Linux X11 clients black out the visible part of password manager desktop apps (1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access and the system password windows) in the frames they send, unless you turn that off. Browser extension popups and Linux Wayland are not covered.
@@ -613,7 +609,7 @@ We welcome support with model credits, compute and test machines, CI/CD, securit
 
 Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
 
-**How we review contributions.** Every change is reviewed by the maintainer before it lands. Since 15 December 2026, outside pull requests are not merged as they are: we port the change into our own tree with its tests, name the pull request in the commit and add its author as a co-author. Nothing lands unless `make ci` passes (every test offline, secret scan, dependency audit, workflow policy). The safety gate still asks before sends, deletes, purchases, payments and credentials, and no answer means no. Details in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-review-contributions).
+**How we review contributions.** Every change is reviewed by the maintainer before it lands. Since 15 December 2026, outside pull requests are not merged as they are: we port the change into our own tree with its tests, name the pull request in the commit and add its author as a co-author. Nothing lands unless `make ci` passes (every test offline, secret scan, dependency audit, workflow policy). The safety gate blocks critical sends, deletes, purchases, payments and credential actions automatically; no internal approval prompt is opened. Details in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-review-contributions).
 
 ```bash
 make test                     # Python tests, then Swift tests (CI runs the same on macOS)
@@ -624,3 +620,10 @@ make test                     # Python tests, then Swift tests (CI runs the same
 MIT. See [LICENSE](LICENSE).
 
 The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.
+
+## Windows agent: projects, commands, plan and memory
+
+- Projects live in `%USERPROFILE%\Freefall Projects` (`FREEFALL_WORKSPACE` changes it). The file tools cannot leave it; overwritten files are copied to `.freefall-backup`.
+- Code runs only in a disposable Docker or Podman container that mounts one project folder. No engine, no execution. Network is on only for dependency installs, which run without install scripts and can read that project folder.
+- If hostile text is detected, a `.freefall-tainted` file stops commands until you delete it.
+- `tasks.json` (plan and sources) and `memory.json` sit next to the chat history. Say "continúa" to resume.

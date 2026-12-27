@@ -146,14 +146,6 @@ fn client_payloads_fit_the_spec() {
     );
     keys_fit(
         &s,
-        "ConfirmReply",
-        &ConfirmReply {
-            confirm_id: "c".into(),
-            approved: false,
-        },
-    );
-    keys_fit(
-        &s,
         "ClientState",
         &ClientState {
             held: vec![],

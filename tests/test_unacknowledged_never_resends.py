@@ -136,19 +136,12 @@ def test_the_planner_and_the_stop_reason_say_it_may_have_run():
 
 
 def test_a_confirmation_ended_by_a_disconnect_is_a_no():
-    # close() answers every pending wait with None; for a confirmation that
-    # must read as "not approved", never as a yes.
-    async def run():
-        s = Session(Config(provider="fake", decider="fake"), ws=object())
-        s.emit = AsyncMock()
-        s.label = AsyncMock()
-        s.cmd_id = "c_000000000001"
-        gate = SimpleNamespace(s=s, held=set())
-        cmd = parse_line("click 10 10", width=64, height=40)
-        asked = asyncio.create_task(WireGate.ask(gate, cmd, Verdict("confirm", "target is button")))
-        await asyncio.sleep(0.05)
-        assert s.pending, "the confirmation is waiting"
-        await s.close()
-        return await asyncio.wait_for(asked, 1.0)
+    # V10.1 has no confirmation request waiting on the socket: a critical
+    # line is denied non-modally, and terminal_confirm never approves even
+    # with a live standard input. Nothing can hang or turn into a yes when a
+    # connection closes.
+    from freefall.safety.gate import terminal_confirm
 
-    assert asyncio.run(run()) is False
+    assert not hasattr(WireGate, "ask")
+    cmd = parse_line("click 10 10", width=64, height=40)
+    assert asyncio.run(terminal_confirm(cmd, Verdict("confirm", "target is button"))) is False

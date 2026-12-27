@@ -1,4 +1,4 @@
-"""Emptying a trash or bin is a delete, and always asks.
+"""Emptying a trash or bin is a delete, and blocked by policy.
 
 Finder's Trash window names its button only "Empty": the Trash is the window
 it sits in, not the button's name. With no decider answer (none set up, it

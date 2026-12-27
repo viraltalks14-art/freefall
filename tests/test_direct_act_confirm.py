@@ -12,6 +12,7 @@ import importlib
 import inspect
 from contextlib import asynccontextmanager
 
+from test_server import blocked
 import pytest
 
 import freefall.server.session as session_mod
@@ -116,9 +117,8 @@ def _use(monkeypatch, decider):
 
 async def _asks(ws, s, line):
     work = asyncio.create_task(s.call("act", lines=[line]))
-    q = await until(ws, "confirm.request")  # fails if computer.commands went out first
+    q = await blocked(ws)
     assert line in q["summary"]
-    await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
     assert "denied" in (await work)[-1]
 
 

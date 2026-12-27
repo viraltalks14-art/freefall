@@ -116,7 +116,7 @@ public enum BrainLaunch {
     /// A fresh owner token for each brain the app starts: 32 random bytes
     /// as hex. The app sends it in session.create so the brain knows the
     /// session is the app that started it, the only client whose Drive
-    /// consent, confirmations and Live provider count as the user's
+    /// consent and Live provider count as the user's
     /// settings. Kept in memory only: never in arguments, files or logs.
     public static func newOwnerToken() -> String {
         var rng = SystemRandomNumberGenerator()  // the system CSPRNG

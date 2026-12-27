@@ -118,7 +118,7 @@ IMPERATIVE = re.compile(
 
 # The same two lists in the languages the docs cover (es, fr, de, pt, ru with
 # word boundaries; ar, hi, zh, ja, ko as plain substrings, since their words
-# are not split by \b). More risk words only ever ask for more confirmations.
+# are not split by \b). More risk words only ever make the block policy stricter.
 _RISKY_WORDS = (
     "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
     "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"

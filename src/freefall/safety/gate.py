@@ -1,62 +1,21 @@
-"""Safety gate: allow / confirm / deny every command before it runs.
+"""Safety gate: structured allow / block / error / uncertainty decisions.
 
-Order of checks:
-1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`,
-   a typed Freefall agent with its checks off). Typing a Freefall command
-   that starts an agent asks.
-2. Always-confirm rules (key combos that delete files, quit an app or close
-   a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
-   a message).
-3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails. The question asks only
-   about irreversible, high-risk actions: sending a message or email,
-   deleting, purchases and payments, entering credentials. Everything else
-   (holds, drags, pastes, ordinary clicks and typing) runs
-   without a prompt.
-4. Floor: a target element whose own name is a risky word (button "Delete
-   selected", "Send", "Submit", "Pay") asks even on a low score, since the
-   decider's score for the same press varies from call to call. The brain
-   passes what the action lands on (`targets`): the table element under a
-   pixel click, a drop or the pointer for hold/release mouse, and the
-   focused element for Space and Return. A button in a dialog whose text is
-   risky asks too, unless it backs out (Cancel). Without a table only the
-   score and the client-reported focus apply, except that a direct command
-   (`untasked`: MCP act, Live act) at a point no element names asks when the
-   offline check scored it, since it has no task text to score.
-A low risk score never overrides rules 1-2 or the floor.
+The gate may retain the legacy `confirm` verdict internally as a signal that
+an action needs stricter policy handling, but V10 never asks the user to
+approve it. `finalize()` converts it through the central policy into a
+non-modal block (or an uncertainty result when the structured flag is set).
 
-Fast path (`fast_path=True`, the default): a first tier that answers in
-only for what cannot send, delete, pay or sign in. It applies after rules 1-2
-and only to element commands on an ordinary named text field (text field or
-search field) of the accessibility table:
-- `press #N` on it, which only moves focus;
-- `type #N "..."` of one plain line into it.
-Pixel clicks and pixel typing never take it. Never with a key or mouse
-button held (chords), never for text with a line break, control or format
-character, never for text areas (documents, terminals, editors), combo
-boxes, password fields, unnamed elements, elements in a dialog, or a name,
-label, placeholder, help or id that `fast_name_ok` does not clear (a risk
-word, a credential, payment, identity or recovery stem in any language of
-the lists, digits, or a script it does not cover). The name floor must be
-empty too. Everything else takes the normal path.
+Routine, validated operations run automatically. Critical operations,
+ambiguous targets, malformed commands and unknown actions do not execute.
+No code path in this module opens a confirmation dialog or waits for a y/N
+answer. In autonomous mode, non-critical and non-ambiguous conservative
+verdicts may run without a prompt; critical and uncertain verdicts remain
+blocked by the central policy. `confirmations` is retained for compatibility.
 
-`confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except for credentials, signatures and payments
-(`always_ask`): typing into a password or sign-in field, pressing a sign-in,
-sign, pay, buy or checkout control, typing into a card field, or drawing with
-the mouse in a task about a signature. Those ask every time, whatever the
-risk score. Quit and close shortcuts (CLOSE_COMBOS) still ask too. Deny
-rules still apply.
-
-`platform` is the client's OS (session.create; None: the brain's own OS).
-On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
-the risk check; the Windows shell deny rules apply to a Windows client.
-
-In dry-run nothing is injected, so `confirm` verdicts are reported as
-"would ask" and the run continues. In live mode the user is asked in the
-terminal and a missing answer counts as "no".
+Hard-deny rules remain in force for dangerous shell commands, credentials,
+signatures, payments, destructive operations, and system-security changes.
+The client OS still determines platform-specific keyboard and shell rules.
 """
-
 from __future__ import annotations
 
 import asyncio
@@ -68,6 +27,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Iterable, Sequence
 
+from .. import policy, trust
 from ..commands import (
     NAME_KEYS,
     Command,
@@ -835,7 +795,7 @@ def starts_freefall_agent(text: str) -> str | None:
 
 # Windows: Shift+Delete deletes files without the Recycle Bin. Closing asks
 # too (CLOSE_COMBOS below), and so do Run and locking (WINDOWS_SYSTEM_COMBOS).
-WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
+WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}, {"shift", "delete"}]
 # Windows only (the Win key is `cmd`): Win+R opens the Run box, which starts
 # any command typed into it, and Win+L locks the PC, which ends the session the
 # user is watching. Both ask, like a send.
@@ -1816,11 +1776,11 @@ _SENSITIVE_OTHER = (
     "소유자|명의|복구|시드|문구|비밀"
 )
 SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
-# Actions that ask every time, even with confirmations off (the Freefall
-# lead's rule): entering credentials, signing, and paying. Matched on every
+# Critical actions that are always blocked, independent of legacy confirmation
+# settings: entering credentials, signing, and paying. Matched on every
 # `readings()` copy of the names of what the action lands on (the element,
-# its dialog, the focused field), never on typed text. Sends and deletes are
-# not here: they follow the confirmations switch.
+# its dialog, the focused field), never on typed text. Other critical actions
+# are classified by the central policy.
 _CREDENTIAL_NAMES = (
     r"\bpass(?:word|code|phrase|wort)s?\b|\bpwd\b|\b(?:enter (?:your |the )?)?pin (?:code|number)\b|\benter (?:your |the )?pin\b|"
     r"kennw|wachtw|contrase|\bsenha|mot de passe|"
@@ -2154,9 +2114,9 @@ def _quoted_name(described: str) -> str:
 
 
 def always_ask_target(el: object, screen: Sequence[dict] = (), context: str = "", weak: bool = False) -> str:
-    """Why acting on element `el` always asks, or "". `screen`: the other
+    """Why acting on element `el` is blocked by policy, or "". `screen`: the other
     elements on the screen (this turn's table), `context`: the task; either
-    can make a weak name ask. `weak`: count weak names without them (the
+    can make a weak name safety-critical. `weak`: count weak names without them (the
     brain's first look, before the gate has the task)."""
     if not isinstance(el, dict):
         return ""
@@ -2317,12 +2277,25 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
-    # Asks even with confirmations off: credentials, signatures and payments
+    # Critical and always blocked: credentials, signatures and payments
     # (SafetyGate.always_ask), and the brain's own check that a later turn is
     # about to send a message again (public #95).
     force: bool = False
-    # The user said yes to this line (finalize). Sent to the client as
-    # `confirmed`: a client types into a password field only with it.
+    # Structured ambiguity: the gate could not establish the target or the
+    # risk (unknown focus or target, unreadable table, held fast path, broken
+    # decider, truncated check). policy.decide_verdict returns UNCERTAIN for
+    # it; no text is matched and the line is not executed.
+    uncertain: bool = False
+    # Denied by the central policy (a critical or uncertain line), not by a
+    # hard deny rule or a revocation. The Brain drops the rest of that reply
+    # and lets the model try another safe way.
+    policy_block: bool = False
+    # Structured critical action (payment, credentials, signature, permanent
+    # deletion, shutdown or system change, another Freefall agent). Critical
+    # verdicts stay BLOCK even when the legacy confirmations flag is off.
+    critical: bool = False
+    # Legacy field kept for callers that read it. No route sets it to True:
+    # V10 removed user confirmations, so nothing is ever confirmed by a user.
     confirmed: bool = False
 
 
@@ -2366,15 +2339,15 @@ class SafetyGate:
         levels: int = 5,
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
-        confirmations: bool = True,
+        confirmations: bool = False,
         platform: str | None = None,
         fast_path: bool = True,
     ):
         self.fast_path = fast_path
         # Direct commands (MCP act, Live act) have no task text behind them:
         # the brain sets this while it runs them (dispatch.SessionBrain.raw).
-        # A pixel click, drag or mouse release on no element the table names,
-        # scored by the offline check, then asks (assess).
+        # An unidentified pixel target remains uncertain and is blocked;
+        # routine conservative verdicts do not open confirmation dialogs.
         self.untasked = False
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
@@ -2463,13 +2436,13 @@ class SafetyGate:
     def _combo(self, keys: set[str]) -> Verdict | None:
         combo = "+".join(sorted(keys))
         if any(c <= keys for c in self.confirm_combos):
-            return Verdict("confirm", f"deletes: {combo}")
+            return Verdict("confirm", f"deletes: {combo}", critical=True)
         if any(c <= keys for c in self.close_combos):
-            return Verdict("confirm", f"{CLOSE_REASON}: {combo}")
+            return Verdict("confirm", f"{CLOSE_REASON}: {combo}", critical=True)
         if any(c <= keys for c in self.send_combos):
             return Verdict("confirm", f"sends: {combo}")
         if any(c <= keys for c in self.system_combos):
-            return Verdict("confirm", f"{SYSTEM_REASON}: {combo}")
+            return Verdict("confirm", f"{SYSTEM_REASON}: {combo}", critical=True)
         return None
 
     def text_rules(self, text: str) -> Verdict | None:
@@ -2490,15 +2463,15 @@ class SafetyGate:
         # After the agent deny: "sc stop WinDefend && freefall run
         # --yes-live x" is refused, not asked.
         if self.platform == "windows" and windows_asks(text):
-            return Verdict("confirm", DEFENDER_REASON)
+            return Verdict("confirm", DEFENDER_REASON, critical=True)
         if agent == "confirm":
-            return Verdict("confirm", "starts another Freefall agent")
+            return Verdict("confirm", "starts another Freefall agent", critical=True)
         # A $'...' anywhere whose escape spells a letter or digit, as in
         # $'\x73'udo, asks, whatever the quoting around it. It catches what
         # the readings above may miss when escape codes spell the command;
         # see #358 and #378 for what it does not.
         if ansi_c_spells_command(text):
-            return Verdict("confirm", ESCAPED_REASON)
+            return Verdict("confirm", ESCAPED_REASON, critical=True)
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
@@ -2584,7 +2557,7 @@ class SafetyGate:
     def always_ask(
         cmd: Command, under: str = "", targets: Sequence[dict] = (), context: str = "", screen: Sequence[dict] = ()
     ) -> str:
-        """Why the action asks even with confirmations off, or "": it enters
+        """Why the action is critical and must be blocked, or "": it enters
         credentials (a password field, a sign-in field or button), signs, or
         pays, by the names of what it lands on; or it draws with the mouse
         (drag, hold or release mouse) in a task about a signature.
@@ -2769,14 +2742,14 @@ class SafetyGate:
         them (under a pixel click or the pointer, or with keyboard focus for
         Space and Return); element commands carry their own. `under`: the
         same as plain text (`button "Delete selected"`). `held`: keys earlier
-        planned lines hold down. Space or Return with no named focus asks:
+        planned lines hold down. Space or Return with no named focus is blocked:
         the gate cannot tell a search field from a Send button. `app`: the
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
-        lets Return in a text area run without asking. While `untasked` is
+        lets Return in a text area run without blocking it. While `untasked` is
         set (direct commands: no task text behind them), a pixel click, drag
         or mouse release on no known element, scored by the offline check,
-        asks (`fires_at_point`).
+        is blocked (`fires_at_point`).
 
         `screen`: every element of this turn's table (a weak name such as an
         expiry date asks when another element names a card). `blind`: why the
@@ -2787,14 +2760,13 @@ class SafetyGate:
         if v is not None and v.action == "deny":
             return v
         if always := self.always_ask(cmd, under, targets, context, screen):
-            # Credentials, signatures and payments ask whatever the score,
-            # the fast path or the confirmations setting (ordered_verdict).
-            return Verdict("confirm", f"always asks: {always}", force=True)
-        # Lines whose target nobody could read ask whatever the confirmations
-        # setting, with the reason the checks below give (or this one): a
-        # failed read could hide a password field or a Pay button, and text
-        # that moves focus with Tab goes on into a field neither the brain
-        # nor the client named (the client checks focus once, before it types).
+            # Credentials, signatures and payments are critical regardless
+            # of the score, fast path or legacy confirmations setting.
+            return Verdict("confirm", f"blocked by policy: {always}", force=True, critical=True)
+        # An unreadable target is uncertain regardless of legacy settings:
+        # a failed read could hide a password field or Pay button, and text
+        # that moves focus with Tab may land in a field neither the brain nor
+        # the client named (the client checks focus once, before it types).
         unread = blind if blind and lands_blind(cmd) else ""
         if not unread and cmd.verb in TEXT_VERBS:
             unread = self._leaves_field(cmd, targets, app, screen)
@@ -2803,8 +2775,10 @@ class SafetyGate:
         v = await self._checked(cmd, v, frame, context, under, targets, held, allow_fast, app, screen)
         if unread and v.action != "deny":
             if v.action == "allow":
-                return Verdict("confirm", f"always asks: {unread}", v.risk, v.decision_ms, v.backend, force=True)
-            return replace(v, force=True)
+                # The target could not be read: ambiguous, not proven critical.
+                return Verdict("confirm", f"target could not be inspected: {unread}", v.risk, v.decision_ms, v.backend,
+                               force=True, uncertain=True)
+            return replace(v, force=True, uncertain=not v.critical)
         return v
 
     def _leaves_field(self, cmd: Command, targets: Sequence[dict], app: str | None, screen: Sequence[dict] = ()) -> str:
@@ -2841,8 +2815,10 @@ class SafetyGate:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
+            doubt = False  # structured: the floor is "could not establish", not "critical"
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
+                doubt = True
             if not floor and presses_return(cmd):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
@@ -2872,6 +2848,7 @@ class SafetyGate:
                 # without an element table (Drive, full screen): a click on
                 # Send scored as an ordinary click and ran (public #1573).
                 floor = "the target is unknown and a direct command has no task to check it against"
+                doubt = True
             if not floor:
                 # Emptying a bin is a delete, and deletes always ask, whatever
                 # any decider (vision, text-only or offline) scored: Finder's
@@ -2883,10 +2860,11 @@ class SafetyGate:
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
                 floor = "the focused element is unknown"
+                doubt = True
             if score is None:
-                # No usable score (a broken decider, see risk()): ask rather
-                # than read nothing as "no risk".
-                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+                # No usable score (a broken decider, see risk()): ambiguous,
+                # not assumed safe and not assumed critical.
+                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend, uncertain=True)
             elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
             elif floor:
@@ -2894,8 +2872,9 @@ class SafetyGate:
                 # same press on button "Delete selected" scored 0.93, 0.70 and
                 # 0.36, and at 0.36 a report was deleted without asking. A
                 # target whose own name says send, submit, delete, pay or
-                # credentials always asks, whatever the score.
-                v = Verdict("confirm", floor, score, ms, backend)
+                # credentials is critical (blocked); an unknown target is
+                # ambiguous (UNCERTAIN, structured in `doubt`).
+                v = Verdict("confirm", floor, score, ms, backend, uncertain=doubt)
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
@@ -2908,28 +2887,33 @@ class SafetyGate:
         # assessed before earlier holds ran is checked again against the keys
         # held now, so `hold cmd` then `press delete` asks like `press
         # cmd+delete` even when both were assessed at once (public #332).
-        # Holding a key does not ask by itself. With confirmations off,
-        # only quit and close shortcuts and credentials, signatures and
-        # payments (`force`) ask; deny rules still hold.
+        # Holding a key is not critical by itself. Critical and uncertain
+        # verdicts are converted by the central policy, never by a prompt.
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
+                v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend,
+                            uncertain=again.uncertain, critical=again.critical)
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
+            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend,
+                        uncertain=line.uncertain, critical=line.critical)
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
-            # the line into a chord the decider never saw: fail closed.
+            # changed the line into a chord the decider never saw: ambiguous.
             v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
+                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend,
+                uncertain=True,
             )
-        if v.action == "confirm" and not self.confirmations and not v.force:
-            closes = self.closes(cmd)
-            if closes:
-                # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
+        closes = self.closes(cmd) if v.action == "confirm" else None
+        if closes:
+            # Quit and close shortcuts are critical, whatever the score.
+            return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend, critical=True)
+        if v.action == "confirm" and not self.confirmations and not v.critical and not v.uncertain and not v.force:
+            # Autonomous mode: non-critical conservative risk verdicts may run
+            # without a prompt. Critical and uncertain verdicts remain for the
+            # central policy to block non-modally.
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
@@ -2943,9 +2927,10 @@ class SafetyGate:
         line = self.typed_line + (cmd.args["text"] if typed else "")
         v = self.text_rules(line)
         if v is not None:
-            return Verdict(v.action, v.reason + TYPED_LINE_NOTE)
+            return Verdict(v.action, v.reason + TYPED_LINE_NOTE, critical=v.critical, uncertain=v.uncertain)
         if self.typed_overflow:
-            return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
+            return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check",
+                           uncertain=True)
         return None
 
     def track_line(self, cmd: Command) -> None:
@@ -2988,20 +2973,25 @@ class SafetyGate:
         return None
 
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
-        """Ask the user for confirmation in command order."""
+        """Resolve the verdict with the one central policy, in command order.
+
+        V10.1: there is no user confirmation callback. A critical verdict is
+        BLOCKed and an ambiguous verdict is UNCERTAIN; both become a deny,
+        recorded in the activity log by Brain. Nothing waits for a yes.
+        """
         v = self.ordered_verdict(cmd, v)
-        if v.action == "confirm" and self.live:
-            ok = False
-            if self.confirm is not None:
-                try:
-                    ok = await self.confirm(cmd, v)
-                except Exception:
-                    ok = False
-            if ok:
-                v.action, v.reason = "allow", v.reason + " (confirmed by user)"
-                v.confirmed = True
+        # Revocation beats every verdict; only letting go of a key or button passes.
+        if cmd.verb != "release" and not trust.is_active():
+            return replace(v, action="deny", reason=trust.REVOKED_REASON)
+        if v.action == "confirm" and getattr(self, "live", True):
+            decision = policy.decide_verdict(v.action, v.reason, v.risk, uncertain=v.uncertain)
+            if decision.uncertain():
+                why = f"{v.reason} (no ejecutado: destino incierto)"
+            elif decision.error():
+                why = f"veredicto no válido: {v.reason}"
             else:
-                v.action, v.reason = "deny", v.reason + " (not confirmed)"
+                why = f"{v.reason} (bloqueado por seguridad)"
+            return replace(v, action="deny", reason=why, uncertain=decision.uncertain(), policy_block=True)
         if v.action != "deny":
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])
@@ -3015,12 +3005,14 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
-    try:
-        async with asyncio.timeout(60):
-            # Keys typed before the prompt opened are discarded; a failed
-            # discard raises, so it counts as no.
-            answer = await asyncio.to_thread(ask_line, prompt)
-    except Exception:
-        return False
-    return answer.strip().lower() in {"y", "yes"}
+    """V10: no terminal question and no y/N route remains.
+
+    Kept as a small compatibility function for callers that still import it.
+    It uses the central policy, prints the block and never asks the user.
+    """
+    decision = policy.decide_verdict(verdict.action, verdict.reason, verdict.risk, uncertain=verdict.uncertain)
+    print(
+        f"\n[bloqueado] {describe_command(cmd)} ({verdict.reason}). "
+        f"{policy.notice_text(decision)}; no se ejecuta."
+    )
+    return False

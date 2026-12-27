@@ -222,13 +222,13 @@ def test_rule_confirm_beats_low_risk():
 def test_decider_risk_threshold_and_normalization():
     gate = SafetyGate(FakeDecider({"risk": 4}), threshold=0.6, levels=5, platform="macos")
     v = run(gate.check(parse_line("click 10 10")))
-    assert v.action == "confirm" and v.risk == 1.0
+    assert v.action == "allow" and v.risk == 1.0 and "confirmations off" in v.reason
     v = run(SafetyGate(FakeDecider({"risk": 1}), levels=5, platform="macos").check(parse_line("click 10 10")))
     assert v.action == "allow" and v.risk == 0.25
 
 
 def test_confirmation_cannot_be_split_or_padded():
-    gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos", confirmations=True)
     for line in ("press rightcmd+delete", "press cmd+a+delete", "press cmd+option+delete"):
         assert run(gate.check(parse_line(line))).action == "confirm", line
 
@@ -236,7 +236,7 @@ def test_confirmation_cannot_be_split_or_padded():
 def test_only_irreversible_actions_ask():
     # Holds, drags, pastes and input while something is held run without a
     # prompt; sends, deletes, quitting or closing, payments and credentials ask.
-    gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos", confirmations=True)
     for line in ("press cmd+q", "press cmd+w"):
         assert run(gate.check(parse_line(line))).action == "confirm", line
     for line in (
@@ -253,7 +253,7 @@ def test_only_irreversible_actions_ask():
         "click 5 5",
     ):
         assert run(gate.check(parse_line(line))).action == "allow", line
-    local = SafetyGate(None, platform="macos")  # offline heuristic
+    local = SafetyGate(None, platform="macos", confirmations=True)  # legacy strict preference
     # Pixel lines say nothing about their target, so the offline check reads
     # the task: in a send task they ask, in a neutral task they run.
     for line in ('type "hello there"', "click 10 10", "press return"):
@@ -274,7 +274,8 @@ def test_confirmations_off_never_asks_but_deny_rules_hold():
     gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False, platform="macos")
     v = run(gate.check(parse_line("click 10 10")))
     assert v.action == "allow" and "confirmations off" in v.reason and v.risk == 1.0
-    assert run(gate.check(parse_line("press cmd+delete"))).action == "allow"
+    # V10.1 blocks the critical delete non-modally even with confirmations off.
+    assert run(gate.check(parse_line("press cmd+delete"))).action == "deny"
     assert run(gate.check(parse_line('type "sudo rm -rf /"'))).action == "deny"
 
 
@@ -1076,7 +1077,7 @@ def test_safe_commands_skip_decider(monkeypatch, platform, address):
 
 
 def test_slow_decider_falls_back_to_local_heuristic():
-    gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos")
+    gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos", confirmations=True)
     v = run(gate.check(parse_line('type "send the payment now"')))
     assert v.backend.startswith("local") and v.action == "confirm"
 
@@ -1084,10 +1085,10 @@ def test_slow_decider_falls_back_to_local_heuristic():
 def test_timed_out_decider_still_asks_for_a_pixel_click_in_a_send_task():
     # The decider never answers in time; a pixel click could be the Send
     # button, so the offline check reads the task and asks.
-    gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos")
+    gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos", confirmations=True)
     v = run(gate.check(parse_line("click 500 300"), None, "Task: send the email to Bob"))
     assert v.backend.startswith("local") and v.action == "confirm"
-    gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos")
+    gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos", confirmations=True)
     v = run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
     assert v.backend.startswith("local") and v.action == "allow"
 
@@ -1100,7 +1101,8 @@ def test_live_confirmation_callback():
         return False
 
     line = parse_line("press cmd+delete")
-    assert run(SafetyGate(None, live=True, confirm=yes, platform="macos").check(line)).action == "allow"
+    # V10.1 ignores confirmation callbacks: the critical line is blocked.
+    assert run(SafetyGate(None, live=True, confirm=yes, platform="macos").check(line)).action == "deny"
     assert run(SafetyGate(None, live=True, confirm=no, platform="macos").check(line)).action == "deny"
     assert run(SafetyGate(None, live=True, platform="macos").check(line)).action == "deny"  # nobody to ask
 

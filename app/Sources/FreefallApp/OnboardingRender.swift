@@ -97,7 +97,7 @@ enum OnboardingRender {
         s.voiceOn = false
         s.voiceEngine = .system
         s.voiceLocal = false
-        s.confirmRisky = true
+        s.confirmRisky = false
         s.demo = .idle
         s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: false)))
     }

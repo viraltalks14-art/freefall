@@ -57,10 +57,13 @@ class App:
             reply, self.reply = self.reply, {"ok": True}
             await self.receive("computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=0.5, **reply)])
         elif event["type"] == "confirm.request":
-            if self.approve is None:
-                self.blocked.set()
-                return
-            await self.receive("confirm.reply", confirm_id=data["confirm_id"], approved=self.approve)
+            # V10 has no interactive action-approval flow. Never approve from
+            # a test harness: any emitted request is a regression.
+            self.blocked.set()
+            raise AssertionError(
+                "forbidden confirm.request emitted by routine task: "
+                + str(data.get("summary") or data.get("line") or "unknown action")
+            )
 
     def frame(self, *elements, captured=None):
         seq = self.session.ring.seq + 1
@@ -162,19 +165,20 @@ def send_plan():
     return dict(request="Send this", target="FixtureApp", steps=[dict(action="press", role="AXButton", label="Send")])
 
 
-@pytest.mark.parametrize("approved", [True, False])
-def test_confirm_each_send_and_never_replan_denial(tmp_path, monkeypatch, approved):
+@pytest.mark.parametrize("legacy_answer", [True, False])
+def test_critical_send_is_blocked_without_confirmation_or_replanning(tmp_path, monkeypatch, legacy_answer):
+    """Legacy yes/no input has no effect: a critical Send is blocked non-modally."""
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             await client.register(send_plan())
-            client.approve = approved
+            client.approve = legacy_answer
             done = await client.ask()
-            assert len(client.data("confirm.request")) == 1
-            assert "Send" in client.data("confirm.request")[0]["summary"]
-            assert done["state"] == ("done" if approved else "stopped")
-            assert client.lines == (["press #3"] if approved else [])
-            if approved:
-                assert client.commands[0]["mode"] == "background"
+            assert done["state"] == "stopped"
+            assert client.data("confirm.request") == []
+            assert client.lines == []
+            assert not client.data("confirm.reply")
+            notices = client.data("say")
+            assert any("Send" in str(item) or "seguridad" in str(item).lower() for item in notices)
 
     asyncio.run(run())
 
@@ -183,51 +187,39 @@ RUST_SEND = dict(n=3, role="button", title="Send", x=90, y=60, w=30, h=16)
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux"])
-@pytest.mark.parametrize("approved", [True, False])
-def test_a_replayed_windows_or_linux_step_asks_the_same_confirmation(tmp_path, monkeypatch, platform, approved):
-    # The Rust clients' bare roles are now saved as element steps. Replaying
-    # one goes through the same gate as a live line: "Send" asks the user
-    # first, and a refusal posts nothing and never hands off to the planner.
+def test_a_replayed_windows_or_linux_send_is_blocked_without_confirmation(tmp_path, monkeypatch, platform):
+    # Rust clients' bare roles are saved as element steps; a risky Send must be
+    # blocked by the same central policy on both platforms, without a modal.
     plan = dict(request="Send this", target="FixtureApp", steps=[dict(action="press", role="button", label="Send")])
-
     as_brain_host(monkeypatch, platform)
 
     async def run():
         async with app(tmp_path, monkeypatch, mode="background", platform=platform, elements=[RUST_SEND]) as client:
             assert client.session.platform == platform
             await client.register(plan)
-            client.approve = approved
+            client.approve = True  # must not create or answer a confirmation
             done = await client.ask()
-            assert len(client.data("confirm.request")) == 1
-            assert "Send" in client.data("confirm.request")[0]["summary"]
-            assert done["state"] == ("done" if approved else "stopped")
-            assert client.lines == (["press #3"] if approved else [])
-            if approved:
-                assert client.commands[0]["mode"] == "background"
+            assert done["state"] == "stopped"
+            assert client.data("confirm.request") == []
+            assert client.lines == []
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("waiting", ["confirmation", "ack"])
-def test_escape_and_busy_during_replay(tmp_path, monkeypatch, waiting):
+def test_escape_and_busy_during_replay_waits_for_ack_without_confirmation(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
-            if waiting == "confirmation":
-                client.approve = None
-            else:
-                client.reply = None
-            await client.register(send_plan())
+            client.reply = None  # the normal Search action is sent and awaits its acknowledgement
+            await client.register()
             await client.receive("input.text.append", text="run weekly report")
             await asyncio.wait_for(client.blocked.wait(), 2)
             with pytest.raises(ValueError, match="busy"):
                 await client.session.start("run weekly report", user=True)
+            assert client.data("confirm.request") == []
             await client.receive("computer.input.nack", scope="escape", cmd_ids=[], released=[])
             assert client.session.job.cancelled() and not client.session.pending
             assert client.data("task.updated")[-1]["state"] == "stopped"
-            assert client.lines == ([] if waiting == "confirmation" else ["press #3"])
-            client.approve, client.reply = True, {"ok": True}
-            client.frame(SEND)
-            assert (await client.ask())["state"] == "done"
+            assert client.lines == ['type #1 "Jev"']
 
     asyncio.run(run())
 
@@ -361,7 +353,12 @@ def test_blocked_or_sensitive_tasks_do_not_offer_save(tmp_path, monkeypatch):
             client.approve = True
             client.frame(dict(FIELD, placeholder="Password"))
             done = await client.ask("search for Jev")
-            assert done["state"] == "done" and "routine" not in done
+            # The current field is now sensitive and the scripted fallback
+            # targets a nonexistent button. Freefall must stop rather than type
+            # into the password field or pretend the search completed.
+            assert done["state"] == "stopped" and "routine" not in done
+            assert not any(line.startswith("type") for line in client.lines)
+            assert client.data("confirm.request") == []
 
     asyncio.run(run())
 
@@ -422,12 +419,8 @@ def test_coordinate_gestures_record_the_element_without_repeating_pixels(tmp_pat
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("approved", [True, False])
-def test_a_routine_send_still_counts_after_the_handoff_to_the_planner(tmp_path, monkeypatch, approved):
-    """The routine presses Send, then hands off: the planner's Send asks as a
-    second send (public #95), and a no stops with the reason, not "command
-    failed or denied"."""
-
+def test_a_routine_send_is_blocked_before_handoff_without_confirmation(tmp_path, monkeypatch):
+    """A blocked critical Send is never replayed or handed off for a second send."""
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             planner = FakeProvider(script=['press #3\ndone "sent"\n'])
@@ -442,24 +435,11 @@ def test_a_routine_send_still_counts_after_the_handoff_to_the_planner(tmp_path, 
             )
             await client.register(plan)
             client.after = lambda app: app.frame(FIELD, dict(BUTTON, title="Find"), SEND, captured=0.6)
-            answers = iter([True, approved])
-
-            async def send(message, _send=client.send):
-                event = json.loads(message)
-                if event["type"] == "confirm.request":
-                    client.approve = next(answers)
-                await _send(message)
-
-            client.send = send
             done = await client.ask()
-            asks = client.data("confirm.request")
-            assert len(asks) == 2 and "sends again" in asks[1]["summary"]
-            if approved:
-                assert client.lines[:2] == ["press #3", "press #3"]
-            else:
-                assert done["state"] == "stopped" and client.lines == ["press #3"]
-                message = client.data("error")[-1]["message"]
-                assert "not sent again" in message and "command failed or denied" not in message
+            assert done["state"] == "stopped"
+            assert client.data("confirm.request") == []
+            assert client.lines == []
+            assert planner.calls == []
 
     asyncio.run(run())
 

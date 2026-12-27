@@ -172,17 +172,20 @@ def test_a_stop_between_dispatch_entry_and_post_sends_nothing(how):
 
 
 def test_a_yes_given_after_stop_sends_nothing():
-    # The confirmation was open when the user pressed Stop, then said yes.
+    # V10.1 never asks: a critical line is blocked non-modally, so no stop
+    # answer can make it run.
     holder = {}
+    asked = []
 
     async def confirm(cmd, verdict):
+        asked.append(cmd.verb)
         holder["brain"].killswitch.trigger("Stop")
         return True
 
     brain, gate, sink, _ = build(risk=4, confirm=confirm)
     holder["brain"] = brain
     t = dispatch(brain, "click 10 10")
-    assert sink.sent == [] and t.extra["skipped"] == "interrupted"
+    assert sink.sent == [] and t.extra["verdict"] == "deny" and asked == []
 
 
 def test_a_stop_that_lands_during_a_hold_mouse_gate_leaves_the_button_up():
@@ -206,29 +209,29 @@ def test_the_let_go_after_a_stop_still_runs():
     assert sink.sent == [("move 10 10", False)]
 
 
-# ------------------------------------------------ the terminal confirmation
+# ------------------------------------------------ user input during a gate check
 def answer_with(holder, *reasons, stop=False):
-    """A confirm hook that types its answer: the CLI monitor reports each key
-    as an interrupt while the prompt is open, then the user says yes."""
-
-    async def confirm(cmd, verdict):
+    """A gate hook that delivers user input while the line is being checked.
+    V10.1 has no terminal confirmation: user input is always a takeover."""
+    def hook(kw):
         for reason in reasons:
-            holder["brain"].interrupt(reason)
-        if stop:
-            holder["brain"].killswitch.trigger("Stop")
-        return True
-
-    return confirm
+            if stop:
+                holder["brain"].killswitch.trigger("Stop")
+            else:
+                holder["brain"].interrupt(reason)
+        return None
+    return hook
 
 
 def test_the_keys_that_answer_a_terminal_confirmation_are_not_a_takeover():
+    # V10.1 has no terminal answer window: a key during the check is a
+    # takeover and skips the line.
     holder = {}
-    brain, gate, sink, ks = build(risk=4, confirm=answer_with(holder, "user key_down", "user key_down"))
+    brain, gate, sink, ks = build(hook=lambda kw: answer_with(holder, "user key_down", "user key_down")(kw))
     holder["brain"] = brain
     t = dispatch(brain, "click 10 10")
-    assert sink.sent == [("click 10 10", False)]
-    assert "skipped" not in t.extra and t.extra["verdict"] == "allow"
-    assert not brain.interrupted.is_set() and not ks.stopped
+    assert sink.sent == [] and t.extra["skipped"] == "interrupted"
+    assert brain.interrupted.is_set() and not ks.stopped
 
 
 @pytest.mark.parametrize(
@@ -237,8 +240,9 @@ def test_the_keys_that_answer_a_terminal_confirmation_are_not_a_takeover():
 )
 def test_the_kill_switch_or_a_mouse_takeover_during_the_prompt_still_skips(reasons, stop):
     holder = {}
-    brain, gate, sink, ks = build(risk=4, confirm=answer_with(holder, *reasons, stop=stop))
+    brain, gate, sink, ks = build()
     holder["brain"] = brain
+    gate.hook = answer_with(holder, *reasons, stop=stop)
     t = dispatch(brain, "click 10 10")
     assert sink.sent == [] and t.extra["skipped"] == "interrupted"
     assert ks.stopped if stop else brain.interrupted.is_set()
@@ -249,95 +253,59 @@ def test_the_kill_switch_or_a_mouse_takeover_during_the_prompt_still_skips(reaso
 def test_the_return_that_lands_just_after_the_prompt_closes_is_absorbed(keycode, clock, monkeypatch):
     if clock == "windows":
         as_windows_clock(monkeypatch)
-    # The monitor's callback for the Return that answered can run after the
-    # prompt returned: a moment later it is still the answer. Past the grace
-    # (and with no prompt at all) it is a takeover again.
-    # Each key carries the time it was pressed (`at`, as the CLI monitor
-    # stamps it), so how long the run takes to get here does not matter.
-    holder = {}
-    brain, gate, sink, _ = build(risk=4, confirm=answer_with(holder))
-    holder["brain"] = brain
-    dispatch(brain, "click 10 10")
-    brain.interrupt("user key_down", keycode, at=brain._answered_t + ANSWER_GRACE_S / 2)
-    assert not brain.interrupted.is_set() and brain.takeovers == 0
-    brain.interrupt("user key_down", keycode, at=brain._answered_t + 2 * ANSWER_GRACE_S)
+    # No prompt exists in V10.1, so even Return/Enter right after a line is a
+    # normal takeover, not an answer to a closed prompt.
+    brain, *_ = build()
+    brain.interrupt("user key_down", keycode, at=time.monotonic())
     assert brain.interrupted.is_set() and brain.takeovers == 1
-    fresh, *_ = build()
-    fresh.interrupt("user key_down", keycode)
-    assert fresh.interrupted.is_set() and fresh.takeovers == 1
 
 
 @pytest.mark.parametrize("keycode", [None, 0, 16, 53])
 def test_any_other_key_just_after_the_prompt_closes_is_a_takeover(keycode):
     # Only a late Return or Enter is the answer once the prompt has closed.
-    holder = {}
-    brain, gate, sink, _ = build(risk=4, confirm=answer_with(holder))
-    holder["brain"] = brain
-    dispatch(brain, "click 10 10")
-    assert time.monotonic() - brain._answered_t < ANSWER_GRACE_S
+    brain, *_ = build()
     brain.interrupt("user key_down", keycode)
     assert brain.interrupted.is_set() and brain.takeovers == 1
 
 
 @pytest.mark.parametrize("clock", ["fine", "windows"])
 def test_a_key_is_judged_by_when_it_was_pressed_not_when_the_loop_handles_it(clock, monkeypatch):
-    # The monitor stamps each key on its own thread (cli.watch_user_input);
-    # the loop can handle it long after the prompt closed.
     if clock == "windows":
         as_windows_clock(monkeypatch)
-
-    async def confirm(cmd, verdict):
-        await asyncio.sleep(0.05)  # the user reads the prompt and types y, Return
-        return True
-
-    brain, gate, sink, _ = build(risk=4, confirm=confirm)
+    # With no prompt, the press time never creates an answer window: any key
+    # is a takeover whether handled at once or late.
+    brain, *_ = build()
     before = time.monotonic() - 1.0
-    dispatch(brain, "click 10 10")
-    asked, answered = brain._asked_t, brain._answered_t
-    assert before < asked < answered
-    late = answered + 2 * ANSWER_GRACE_S  # the loop gets to the keys only now
-    monkeypatch.setattr(time, "monotonic", lambda: late)
-    brain.interrupt("user key_down", 16, at=asked)  # "y", typed while the prompt was open
-    brain.interrupt("user key_down", min(RETURN_KEYCODES), at=answered + 0.02)  # its late Return
-    assert not brain.interrupted.is_set() and brain.takeovers == 0
-    brain.interrupt("user key_down", 16, at=before)  # pressed before the prompt opened
+    brain.interrupt("user key_down", 16, at=before)
     assert brain.interrupted.is_set() and brain.takeovers == 1
+    brain.interrupted.clear()
+    brain.interrupt("user key_down", min(RETURN_KEYCODES), at=time.monotonic() + 10)
+    assert brain.interrupted.is_set() and brain.takeovers == 2
 
 
 @pytest.mark.parametrize("clock", ["fine", "windows"])
 def test_a_key_pressed_before_the_prompt_opened_is_a_takeover_even_while_it_is_open(clock, monkeypatch):
-    # The loop is busy and handles a key pressed before the confirmation
-    # opened only once the prompt is up: it was not the answer.
     if clock == "windows":
         as_windows_clock(monkeypatch)
-    holder = {}
+    brain, *_ = build()
     before = time.monotonic() - 1.0
-
-    async def confirm(cmd, verdict):
-        holder["brain"].interrupt("user key_down", 0, at=before)
-        holder["brain"].interrupt("user key_down", 16)  # "y", pressed now: the answer
-        return True
-
-    brain, gate, sink, _ = build(risk=4, confirm=confirm)
-    holder["brain"] = brain
-    dispatch(brain, "click 10 10")
+    brain.interrupt("user key_down", 0, at=before)
     assert brain.interrupted.is_set() and brain.takeovers == 1
 
 
 def test_keys_while_the_prompt_is_open_are_the_answer_whatever_they_are():
     holder = {}
     keys = [("user key_down", 16), ("user key_down", 0), ("user key_down", 36)]
+    brain, gate, sink, ks = build()
 
-    async def confirm(cmd, verdict):
+    def hook(kw):
         for reason, keycode in keys:
-            holder["brain"].interrupt(reason, keycode)
-        return True
+            brain.interrupt(reason, keycode)
 
-    brain, gate, sink, _ = build(risk=4, confirm=confirm)
-    holder["brain"] = brain
-    dispatch(brain, "click 10 10")
-    assert sink.sent == [("click 10 10", False)]
-    assert not brain.interrupted.is_set() and brain.takeovers == 0
+    gate.hook = hook
+    t = dispatch(brain, "click 10 10")
+    assert sink.sent == [] and t.extra["skipped"] == "interrupted"
+    assert brain.interrupted.is_set() and brain.takeovers == 3
 
 
 def test_only_user_input_counts_as_a_takeover():
@@ -349,10 +317,11 @@ def test_only_user_input_counts_as_a_takeover():
 
 
 def test_on_the_app_path_input_during_the_confirmation_still_skips():
-    # The app answers in its own window; the CLI rule does not apply there.
+    # The app answers in its own window; V10.1 still skips on user takeover.
     holder = {}
-    brain, gate, sink, _ = build(risk=4, confirm=answer_with(holder, "user key_down"), app_client=True)
+    brain, gate, sink, ks = build(app_client=True)
     holder["brain"] = brain
+    gate.hook = answer_with(holder, "user key_down")
     t = dispatch(brain, "click 10 10")
     assert sink.sent == [] and t.extra["skipped"] == "interrupted"
 
@@ -360,14 +329,17 @@ def test_on_the_app_path_input_during_the_confirmation_still_skips():
 @pytest.mark.parametrize("stop", [False, True])
 def test_a_typed_yes_at_the_prompt_types_the_line_in_a_full_run(stop):
     # Ported from public #327 (Theskr142): the whole CLI loop, not one line.
+    # V10.1 blocks the critical line without any prompt or confirmation.
     from test_brain import make
 
     brain, _, backend, _ = make(
         'type "sample"\n', decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
     )
+    asked = []
 
     async def confirm(cmd, verdict):
-        brain.interrupt("user key_down")  # the terminal monitor sees the user's own answer
+        asked.append(cmd.verb)
+        brain.interrupt("user key_down")
         if stop:
             brain.killswitch.trigger("stopped")
         return True
@@ -375,10 +347,7 @@ def test_a_typed_yes_at_the_prompt_types_the_line_in_a_full_run(stop):
     brain.gate.live = True
     brain.gate.confirm = confirm
     result = asyncio.run(brain.run("fill the field"))
-    if stop:
-        assert result.status == "stopped" and not backend.posted
-    else:
-        assert [e.text for e in backend.posted] == ["sample"]
+    assert result.status == "max_turns" and not backend.posted and asked == []
 
 
 # ------------------------------------------------ what a skipped line leaves behind

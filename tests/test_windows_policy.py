@@ -30,7 +30,9 @@ def test_permanent_delete_confirms_before_the_decider(combo):
     decider = FakeDecider({"risk": 0})
     assert asyncio.run(gate.SafetyGate(decider).check(cmd)).action == "confirm"
     assert asyncio.run(gate.SafetyGate(mode="off", live=True).check(cmd)).action == "deny"
-    assert asyncio.run(gate.SafetyGate(mode="off", confirmations=False).check(cmd)).action == "allow"
+    # Permanent delete is critical: V10.1 does not downgrade it with
+    # confirmations off.
+    assert asyncio.run(gate.SafetyGate(mode="off", confirmations=False).check(cmd)).action == "confirm"
     assert not decider.calls
 
 

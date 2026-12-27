@@ -64,18 +64,13 @@ async def refuse_first(ws, line, error):
     await answer(ws, command, error)
 
 
-@pytest.mark.parametrize("line", ["click 10 10", 'type "one\\ttwo"', 'type "one\\ntwo"'])
-def test_a_click_where_another_window_is_in_front_is_told_to_the_model(line):
-    """Its first half may have gone out, so the next turn waits for a picture from after the refusal.
-    The gate asks before a text with a Tab or a Return in it; the user says yes."""
+def test_a_click_where_another_window_is_in_front_is_told_to_the_model():
+    """A refused coordinate click waits for a fresh frame; no prompt is used."""
 
     async def run():
         async with client("background", target_app="FixtureApp", platform="windows") as (ws, s):
             asked = []
-            work = asyncio.create_task(planner(s, line, asked=asked).run("press the button"))
-            if line.startswith("type"):
-                q = await until(ws, "confirm.request")
-                await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            work = asyncio.create_task(planner(s, "click 10 10", asked=asked).run("press the button"))
             await answer(ws, (await until(ws, "computer.commands"))["cmds"][0], "off_target_window")
             await asyncio.sleep(0.4)
             assert len(asked) == 1 and not work.done()
@@ -83,6 +78,22 @@ def test_a_click_where_another_window_is_in_front_is_told_to_the_model(line):
             await finishes(ws, work, on_frame=18)
             assert "another window is over that place. It may have been partly done" in asked[1]
             assert "did not run" not in asked[1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ['type "one\\ttwo"', 'type "one\\ntwo"'])
+def test_text_that_moves_focus_without_a_named_target_is_blocked_without_prompt(line):
+    async def run():
+        async with client("background", target_app="FixtureApp", platform="windows") as (ws, s):
+            b = planner(s, line)
+            b.provider.scripts = [line + "\n", 'done "blocked safely"\n']
+            work = asyncio.create_task(b.run("write in the focused field"))
+            event = await until(ws, "computer.safety.finished", outcome="block")
+            assert event["outcome"] == "block"
+            result = await asyncio.wait_for(work, 8)
+            assert result.status == "done"
+            assert all(line not in str(item) for item in s.acted)
 
     asyncio.run(run())
 

@@ -11,7 +11,6 @@ public enum EventType {
     public static let taskActivate = "task.activate"
     public static let taskDismiss = "task.dismiss"
     public static let taskFinish = "task.finish"
-    public static let confirmReply = "confirm.reply"
     public static let clientState = "client.state"
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
@@ -35,7 +34,6 @@ public enum EventType {
     public static let commands = "computer.commands"
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
-    public static let confirmRequest = "confirm.request"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     /// The words of a say line still streaming (to clients that send `say.stream`); the `say` that follows replaces them.
@@ -115,15 +113,16 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var target_app: String?
     /// "screen" (whole display) or "app" (Private mode: only target_app's windows).
     public var capture: String?
-    /// false: the user turned confirmations off; the brain asks only before
-    /// quitting an app or closing a window or tab.
+    /// Legacy compatibility field. The default is autonomous: routine actions
+    /// never pause for an internal prompt; critical or uncertain actions are
+    /// blocked by the shared safety policy.
     public var confirmations: Bool?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
-                capture: CaptureMode = .defaultMode, confirmations: Bool = true,
+                capture: CaptureMode = .defaultMode, confirmations: Bool = false,
                 capabilities: [String]? = Freefall.capabilities) {
         self.client = client
         self.displays = displays
@@ -132,7 +131,10 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.input_backend = inputBackend
         self.target_app = targetApp
         self.capture = capture.rawValue
-        self.confirmations = confirmations ? nil : false
+        // Kept on the wire for older clients, but this release never sends
+        // a request for internal permission prompts. The server enforces the
+        // same policy independently.
+        self.confirmations = false
         self.capabilities = capabilities
     }
 }
@@ -401,15 +403,6 @@ public struct DrawEvent: Codable, Equatable, Sendable {
     }
 }
 
-public struct ConfirmReply: Codable, Equatable, Sendable {
-    public var confirm_id: String
-    public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
-        self.confirm_id = confirmID
-        self.approved = approved
-    }
-}
-
 public struct ClientState: Codable, Equatable, Sendable {
     public struct Point: Codable, Equatable, Sendable {
         public var x: Double
@@ -594,19 +587,6 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     public var withdrawn: Bool?
 }
 
-public struct ConfirmRequest: Codable, Equatable, Sendable {
-    public var confirm_id: String
-    public var cmd_id: String?
-    public var summary: String
-    public var countdown_s: Double
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
-        self.confirm_id = confirmID
-        self.cmd_id = cmdID
-        self.summary = summary
-        self.countdown_s = countdown
-    }
-}
-
 public struct InkDraw: Codable, Equatable, Sendable {
     public var shape: String  // circle | rect | arrow | line | text | clear
     public var params: JSONValue
@@ -719,8 +699,8 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 }
 
 public enum Freefall {
-    public static let version = "0.3.1"
-    public static let clientName = "Freefall.app/0.3"
+    public static let version = "10.1.5"
+    public static let clientName = "Freefall.app/10.1"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE

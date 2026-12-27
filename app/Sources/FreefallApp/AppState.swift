@@ -174,9 +174,8 @@ final class AppState: ObservableObject {
     }
     var pickingFirstModel = false
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
-    /// Ask before sending, deleting, paying or entering credentials (default
-    /// on). Off: Freefall asks only before quitting an app or closing a window
-    /// or tab. Sent to the brain in session.create.
+    /// Legacy compatibility preference. Freefall now runs routine actions
+    /// autonomously; critical and uncertain actions are blocked centrally.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     @Published var countdown: Int {
         didSet {
@@ -519,7 +518,10 @@ final class AppState: ObservableObject {
             d.set(true, forKey: "providerPickedForMe")
         }
         driveConsent = d.bool(forKey: "driveConsent")
-        confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
+        // Migrate old installs away from the previous prompt-heavy default.
+        // The shared safety policy still blocks critical and ambiguous actions.
+        confirmRisky = false
+        d.set(false, forKey: "confirmRisky")
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true

@@ -22,7 +22,7 @@ from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
-# A Mac delete shortcut the gate always asks about; the tests using it run as a
+# A Mac delete shortcut the gate blocked by policy about; the tests using it run as a
 # Mac brain (brain_host.as_brain_host), on every runner.
 DELETE = "press cmd+delete"
 
@@ -46,6 +46,26 @@ async def until(ws, kind, **fields):
             if event["type"] == kind and fields.items() <= data.items():
                 return data
             assert event["type"] != "computer.commands", event
+
+
+def is_block(event_type, data):
+    """The non-modal notice of a policy block: V10 never asks."""
+    return event_type == "say" and str(data.get("text", "")).startswith(("Bloqueado", "No ejecutado"))
+
+
+def summary(data):
+    """"line (reason)" out of a block notice."""
+    return data["text"].split(" [", 1)[-1].removesuffix("]")
+
+
+async def blocked(ws):
+    """Read up to the block notice; nothing was asked and nothing posted first."""
+    async with asyncio.timeout(3):
+        while True:
+            event = json.loads(await ws.recv())
+            assert event["type"] not in ("computer.commands", "confirm.request"), event
+            if is_block(event["type"], event["data"]):
+                return {"summary": summary(event["data"])}
 
 
 @asynccontextmanager
@@ -137,14 +157,13 @@ def test_nack_stops_pending_and_requires_fresh_frame():
     asyncio.run(run())
 
 
-def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
+def test_held_modifier_runs_normally_but_delete_is_blocked_without_prompt(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
     async def run():
         async with client("background") as (ws, s):
-            # Holding keys is not irreversible: no prompt (a prompt would
-            # stall here until the 3 s timeout).
-            lines = ["hold cmd", "press t", "release cmd"]  # cmd+t: cmd+q would ask (it quits)
+            # Holding keys is a routine operation and must not prompt.
+            lines = ["hold cmd", "press t", "release cmd"]
             work = asyncio.create_task(s.call("act", lines=lines))
             for line in lines:
                 command = (await until(ws, "computer.commands"))["cmds"][0]
@@ -152,29 +171,27 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
                 await ack(ws, command)
             assert all("denied" not in r for r in await work)
             assert not s.held
-            # Deleting still asks, and a no is a no.
+            # A critical Delete shortcut is blocked non-modally and never sent.
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            q = await until(ws, "confirm.request")
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await blocked(ws)
             assert "denied" in (await work)[-1]
 
     asyncio.run(run())
 
 
-def test_confirmations_off_never_asks():
+def test_confirmations_off_does_not_bypass_critical_action_blocks():
     async def run():
         async with client("background", confirmations=False) as (ws, s):
             assert s.confirmations is False and s.capture_mode == "screen"
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            command = (await until(ws, "computer.commands"))["cmds"][0]
-            assert command["line"] == DELETE
-            await ack(ws, command)
-            assert (await work) == [f"{DELETE} (ok)"]
+            await blocked(ws)
+            result = await work
+            assert "denied" in result[-1]
 
     asyncio.run(run())
 
 
-def test_consent_confirmation_and_revocation(monkeypatch):
+def test_drive_consent_and_revocation_do_not_create_action_prompts(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
     async def run():
@@ -186,15 +203,17 @@ def test_consent_confirmation_and_revocation(monkeypatch):
             await until(ws, "error")
             await s.call("set_mode", mode="drive")
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            q = await until(ws, "confirm.request")
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await blocked(ws)
             assert "denied" in (await work)[0]
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            await until(ws, "confirm.request")
+            assert not s.pending
+            # Consent remains a separate mode boundary, not a confirmation
+            # mechanism for individual actions.
+            await s.call("set_mode", mode="background")
             await send(ws, "client.state", drive_consent=False)
+            await send(ws, "bad")  # sync: the state is applied before set_mode
+            await until(ws, "error")
             with pytest.raises(ValueError):
-                await work
-            await until(ws, "computer.label.updated", label="Paused")
+                await s.call("set_mode", mode="drive")
             assert not s.pending
 
     asyncio.run(run())
@@ -245,8 +264,8 @@ def test_wire_gate_honors_risk_check_off_in_dry_run_only():
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
-    # A config file must not turn off the send/delete/pay confirmation when input is real.
+def test_wire_gate_blocks_critical_actions_without_confirmation_even_if_risk_check_is_off(mode):
+    # Disabling the optional risk scorer never disables the central critical-action policy.
     decider = FakeDecider({"risk": 4})
     s = Session(Config(decider="fake", risk_check="off"))
     try:
@@ -262,8 +281,9 @@ def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
 
         gate.confirm = confirm
         verdict = asyncio.run(gate.check(parse_line("click 10 10")))
-        assert decider.calls and asked == ["click 10 10"]
-        assert verdict.action == "deny" and "not confirmed" in verdict.reason
+        assert decider.calls and asked == []
+        assert verdict.action == "deny" and verdict.policy_block
+        assert "confirm" not in verdict.reason.lower()
     finally:
         s.tasks.close()
 
@@ -450,31 +470,24 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
-def test_confirmation_approval_and_task_events(monkeypatch):
+def test_critical_action_block_and_task_events_have_no_confirmation(monkeypatch):
     as_brain_host(monkeypatch, "macos")
-    # A background task needs a non-scripted planner (fake: runs in dry-run only),
-    # so stand one in under a real-looking spec.
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
-    monkeypatch.setenv(
-        "OPENROUTER_API_KEY", "test-key"
-    )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     async def run():
         async with client("background") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            q = await until(ws, "confirm.request")
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["mode"] == "background" and c["frame_seq"] == 17
-            await ack(ws, c)
-            assert (await work) == [f"{DELETE} (ok)"]
+            await blocked(ws)
+            assert "denied" in (await work)[0]
+            assert not s.pending
+            # Task lifecycle events remain available after the non-modal block.
             task = s.tasks.add("one")
             await send(ws, "task.dismiss", task_id=task.id)
             await until(ws, "task.updated", state="stopped")
             await send(ws, "task.activate", task_id=task.id)
             await until(ws, "task.updated", state="active")
-            await until(ws, "computer.commands")
             await send(ws, "task.finish", task_id=task.id)
             await until(ws, "task.updated", state="done")
 

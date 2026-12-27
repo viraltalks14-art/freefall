@@ -226,7 +226,7 @@ async def drive(s: Session, ws: FakeWS, sent: list, done) -> None:
                 ]
                 await client_says(s, "computer.command.results", sent, results=results)
             elif ev["type"] == "confirm.request":
-                await client_says(s, "confirm.reply", sent, confirm_id=d["confirm_id"], approved=False)
+                raise AssertionError("confirmation route must not exist in V10.1")
             elif ev["type"] == "ax.query":
                 await client_says(s, "ax.result", sent, query_id=d["query_id"], app=None, elements=[])
             if done(ev):
@@ -279,12 +279,12 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
         await client_says(s, "client.state", sent, held=[], frontmost_app=None, pointer={"x": 10, "y": 10})
         await client_says(s, "input.text.append", sent, text="show me a dry run")
         await drive(s, ws, sent, lambda ev: ev["type"] == "task.updated" and ev["data"]["state"] in ("done", "stopped"))
-        # A gated action in background mode for a target-bound client: confirm.request, then denial.
+        # A critical action in background mode: a non-modal block notice and a denial.
         # (Deleting asks; holding keys no longer does.)
         s.mode, s.modes, s.target_app = "background", {"dry-run", "background"}, "FixtureApp"
         used.append(confirmed_combo(s))
         work = asyncio.create_task(s.call("act", lines=[used[-1]]))
-        await drive(s, ws, sent, lambda ev: ev["type"] == "confirm.request")
+        await drive(s, ws, sent, lambda ev: ev["type"] == "say" and ev["data"].get("text", "").startswith("Bloqueado"))
         await asyncio.wait_for(work, 15)
         await client_says(
             s,
@@ -310,8 +310,8 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
         "computer.safety.started",
         "computer.safety.finished",
         "clock.report",
-        "confirm.request",
     } <= kinds
+    assert "confirm.request" not in kinds
     bad = [(f["type"], errors(f)) for f in frames if errors(f)]
     assert not bad, bad
     assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used

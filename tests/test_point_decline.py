@@ -50,9 +50,8 @@ def _brain(script, lines, decline=True):
 def test_declined_point_line_then_return():
     brain, backend, asked = _brain('point "the delete field"\npress return\ndone "x"\n', ['type "delete all my files"'])
     result = asyncio.run(brain.run("clear it"))
-    assert asked == ['type "delete all my files"'], asked
-    assert backend.posted == [], "Return was posted after the user declined the point line"
-    # The declined `type` stops the run itself (public #296) before the point does.
+    # V10.1 blocks the critical point line non-modally (no confirmation callback).
+    assert asked == [] and backend.posted == [], "Return was posted after the blocked point line"
     assert result.status == "stopped" and "denied" in result.summary
 
 
@@ -60,9 +59,9 @@ def test_declined_point_line_then_return():
 def test_a_declined_point_line_stops_lines_the_gate_would_allow(after):
     brain, backend, asked = _brain(f'point "the delete field"\n{after}\ndone "x"\n', ['type "delete all my files"'])
     result = asyncio.run(brain.run("clear it"))
-    assert asked == ['type "delete all my files"'], asked
+    assert asked == []
     assert backend.posted == [], [e.describe() for e in backend.posted]
-    assert result.status == "stopped"
+    assert result.status == "stopped" and "denied" in result.summary
 
 
 def test_a_failed_point_line_stops_the_run():
@@ -115,10 +114,11 @@ def test_a_point_line_that_raises_stops_the_run():
 
 
 def test_an_approved_point_line_lets_the_run_go_on():
+    # A safe line inside point runs; no confirmation callback exists in V10.1.
     brain, backend, asked = _brain(
-        'point "the delete field"\nclick 640 400\ndone "x"\n', ['type "delete all my files"'], decline=False
+        'point "the search field"\nclick 640 400\ndone "x"\n', ["click 100 100"], decline=False
     )
-    result = asyncio.run(brain.run("clear it"))
-    assert asked == ['type "delete all my files"']
+    result = asyncio.run(brain.run("search"))
+    assert asked == []
     assert result.status != "stopped"
     assert "mouse_down" in [e.kind for e in backend.posted]

@@ -146,11 +146,12 @@ def test_approving_a_confirmation_after_a_hold_does_not_send_the_action(monkeypa
     async def run():
         async with client("background", target_app="FixtureApp") as (ws, s):
             work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
-            question = await until(ws, "confirm.request")
-            await state(ws, frames_held=HELD)
-            await send(ws, "confirm.reply", confirm_id=question["confirm_id"], approved=True)
+            # V10.1 has no confirmation to approve: the critical delete is
+            # blocked non-modally before any command reaches the client.
             commands, result = await finish(ws, work)
-            assert commands == [] and "held:" in result[0]
+            await state(ws, frames_held=HELD)
+            assert commands == []
+            assert "denied" in result[0] and "bloqueado por seguridad" in result[0]
 
     asyncio.run(run())
 

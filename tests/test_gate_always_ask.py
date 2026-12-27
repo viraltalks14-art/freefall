@@ -13,6 +13,7 @@ import asyncio
 import itertools
 from contextlib import asynccontextmanager
 
+from test_server import blocked
 import pytest
 
 from freefall.commands import parse_line
@@ -138,11 +139,11 @@ def test_asks_with_confirmations_off(platform, category, text, els, kw):
     cmd = line(text, *els)
     v = run(g.assess(cmd, None, kw.get("context", ""), **{k: v for k, v in kw.items() if k != "context"}))
     assert v.action == "confirm" and v.force, (text, v)
-    assert v.reason.startswith(f"always asks: {category}"), v.reason
+    assert v.reason.startswith(f"blocked by policy: {category}"), v.reason
     reason = v.reason
     out = run(g.finalize(cmd, v))
-    assert asked == [(cmd.raw, reason)]  # the user was asked
-    assert out.action == "allow" and "confirmed by user" in out.reason
+    assert asked == []  # V10.1: nobody was asked
+    assert out.action == "deny" and out.policy_block and not out.confirmed
 
 
 @pytest.mark.parametrize("platform,category,text,els,kw", ALL)
@@ -150,7 +151,7 @@ def test_a_no_is_a_no_with_confirmations_off(platform, category, text, els, kw):
     asked = []
     g = gate(platform, asked=asked, answer=False)
     v = verdict(g, line(text, *els), **kw)
-    assert v.action == "deny" and "not confirmed" in v.reason and len(asked) == 1
+    assert v.action == "deny" and v.policy_block and asked == []
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -177,13 +178,16 @@ def test_sends_deletes_and_neighbours_still_follow_the_switch(platform):
         ("press #2", [el(p, 2, "button", "Pin message")], {}),
         ("press #2", [el(p, 2, "button", "Cancel", dialog="Confirm payment of $40 to Alex")], {}),
         ('type #1 "Sam"', [el(p, 1, "field", "Name")], {}),
-        ("press cmd+delete" if p == "macos" else "press shift+delete", [], {}),
         ("drag 10 10 60 40", [], {"context": "Task: move the report to the Archive folder"}),
         ("click 20 30", [], {"context": "Task: buy milk"}),  # a pixel click: the score decides, as before
     ]:
         asked = []
         v = verdict(gate(p, asked=asked), line(text, *els), **kw)
         assert v.action == "allow" and not v.force and asked == [], (text, v)
+    delete = "press cmd+delete" if p == "macos" else "press shift+delete"
+    asked = []
+    v = verdict(gate(p, asked=asked), line(delete))
+    assert v.action == "deny" and v.policy_block and v.critical and asked == [], v
 
 
 # Purchases ask like payments: Buy,
@@ -300,8 +304,8 @@ def test_purchases_ask_with_confirmations_off(platform, word):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), **kw)
-        assert v.action == "deny" and "not confirmed" in v.reason, (word, text, v)
-        assert len(asked) == 1 and "always asks: payment" in asked[0][1], (word, text, asked)
+        assert v.action == "deny" and v.policy_block and "blocked by policy: payment" in v.reason, (word, text, v)
+        assert asked == [], (word, text, asked)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -418,16 +422,9 @@ def test_server_asks_with_confirmations_off(monkeypatch, platform, approve):
             await ack(ws, c)
             assert (await work) == ["press #2 (ok)"]
             work = asyncio.create_task(s.call("act", lines=["press #1"]))
-            q = await until(ws, "confirm.request")
-            assert "always asks: payment" in q["summary"] and 'button "Pay now"' in q["summary"]
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approve)
-            if approve:
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                assert c["line"] == "press #1"
-                await ack(ws, c)
-                assert (await work) == ["press #1 (ok)"]
-            else:
-                assert "denied" in (await work)[0]
+            q = await blocked(ws)
+            assert "blocked by policy: payment" in q["summary"] and 'button "Pay now"' in q["summary"]
+            assert "denied" in (await work)[0]
 
     run(go())
 
@@ -442,9 +439,8 @@ def test_brain_types_into_the_focused_password_field_only_after_a_yes(monkeypatc
             await send(ws, "client.state", held=[], ax_focus=dict(role="AXSecureTextField", title="Password"))
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=['type "hunter2"']))
-            q = await until(ws, "confirm.request")
-            assert "always asks: credentials" in q["summary"]
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            q = await blocked(ws)
+            assert "blocked by policy: credentials" in q["summary"]
             assert "denied" in (await work)[0]
 
     run(go())
@@ -555,8 +551,8 @@ def test_more_names_ask_with_confirmations_off(platform, word, category):
     ] + ([('type #1 "x"', [el(p, 1, "field", word)], {})] if kind == "field" else []):
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), context=task, **kw)
-        assert v.action == "deny" and "not confirmed" in v.reason, (word, text, v)
-        assert len(asked) == 1 and f"always asks: {category}" in asked[0][1], (word, text, asked)
+        assert v.action == "deny" and v.policy_block and f"blocked by policy: {category}" in v.reason, (word, text, v)
+        assert asked == [], (word, text, asked)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -567,7 +563,7 @@ def test_split_names_ask(platform, name, category):
     for e in (el(p, 2, "button", name), dict(el(p, 2, "button", ""), id=name)):
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line("press #2", e))
-        assert v.action == "deny" and len(asked) == 1 and f"always asks: {category}" in asked[0][1], (name, e, asked)
+        assert v.action == "deny" and v.policy_block and asked == [] and f"blocked by policy: {category}" in v.reason, (name, e, v)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -577,7 +573,7 @@ def test_holding_return_or_space_on_the_button_asks(platform, key, name):
     asked = []
     focus = el(platform, 2, "button", name)
     v = verdict(gate(platform, asked=asked, answer=False), line(f"hold {key}"), targets=[focus])
-    assert v.action == "deny" and len(asked) == 1 and "always asks" in asked[0][1], (key, name, asked)
+    assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (key, name, v)
     # Holding a modifier still does not ask.
     v = verdict(gate(platform, asked=[]), line("hold shift"), targets=[focus])
     assert v.action == "allow" and not v.force
@@ -650,14 +646,11 @@ def test_login_flow_asks_with_confirmations_off(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 20 12" and "confirmed" not in c  # the click only focuses
             await ack(ws, c)
-            for expected in ('type "hunter2"', "press return"):
-                q = await until(ws, "confirm.request")
-                assert "always asks: credentials" in q["summary"] and "password field" in q["summary"], q
-                await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                assert c["line"] == expected and c.get("confirmed") is True, c
-                await ack(ws, c)
-            assert all(r.endswith("(ok)") for r in await work)
+            q = await blocked(ws)
+            assert "blocked by policy: credentials" in q["summary"] and "password field" in q["summary"], q
+            out = await work
+            assert out[0].endswith("(ok)") and any("denied" in r for r in out[1:]), out
+            assert not any(r.startswith(('type "hunter2"', "press return")) and r.endswith("(ok)") for r in out), out
 
     run(go())
 
@@ -671,8 +664,7 @@ def test_login_flow_no_stops_it(monkeypatch):
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["click 20 12", 'type "hunter2"', "press return"]))
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
-            q = await until(ws, "confirm.request")
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            q = await blocked(ws)
             out = await work
             assert "denied" in out[1] and len(out) == 2, out  # Return never ran
 
@@ -697,16 +689,9 @@ def test_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, appro
                 "computer.command.results",
                 results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")],
             )
-            q = await until(ws, "confirm.request")
-            assert "always asks: credentials" in q["summary"]
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approve)
-            if approve:
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                assert c["line"] == 'type "hunter2"' and c.get("confirmed") is True
-                await ack(ws, c)
-                assert (await work) == ['type "hunter2" (ok)']
-            else:
-                assert "denied" in (await work)[0]
+            q = await blocked(ws)
+            assert "blocked by policy: credentials" in q["summary"]
+            assert "denied" in (await work)[0]
 
     run(go())
 
@@ -791,9 +776,9 @@ def test_subscribe_rent_and_reorder_ask(platform, word):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), **kw)
-        assert v.action == "deny" and len(asked) == 1 and "always asks" in asked[0][1], (word, text, asked)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (word, text, v)
         if word.isascii():
-            assert "always asks: payment" in asked[0][1], (word, asked)
+            assert "blocked by policy: payment" in v.reason, (word, v)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -874,7 +859,7 @@ def test_review_purchases_ask(platform, word):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), **kw)
-        assert v.action == "deny" and len(asked) == 1 and "always asks: payment" in asked[0][1], (word, text, asked)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy: payment" in v.reason, (word, text, v)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -884,7 +869,7 @@ def test_ok_in_a_subscription_dialog_asks(platform):
         v = verdict(
             gate(platform, asked=asked, answer=False), line("press #2", el(platform, 2, "button", "OK", dialog=dialog))
         )
-        assert v.action == "deny" and len(asked) == 1 and "always asks: payment" in asked[0][1], (dialog, asked)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy: payment" in v.reason, (dialog, v)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -948,14 +933,11 @@ def test_rust_login_flow_asks_with_confirmations_off(monkeypatch, platform):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 20 12" and "confirmed" not in c  # the click only focuses
             await ack(ws, c)
-            for expected in ('type "hunter2"', "press return"):
-                q = await until(ws, "confirm.request")
-                assert "always asks: credentials" in q["summary"] and "password field" in q["summary"], q
-                await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                assert c["line"] == expected and c.get("confirmed") is True, c
-                await ack(ws, c)
-            assert all(r.endswith("(ok)") for r in await work)
+            q = await blocked(ws)
+            assert "blocked by policy: credentials" in q["summary"] and "password field" in q["summary"], q
+            out = await work
+            assert out[0].endswith("(ok)") and any("denied" in r for r in out[1:]), out
+            assert not any(r.startswith(('type "hunter2"', "press return")) and r.endswith("(ok)") for r in out), out
 
     run(go())
 
@@ -971,8 +953,7 @@ def test_rust_login_flow_no_stops_it(monkeypatch, platform):
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["click 20 12", 'type "hunter2"', "press return"]))
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
-            q = await until(ws, "confirm.request")
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            q = await blocked(ws)
             out = await work
             assert "denied" in out[1] and len(out) == 2, out  # Return never ran
 
@@ -993,17 +974,9 @@ def test_rust_type_into_the_password_row_asks(monkeypatch, platform, approve):
             await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=['type #1 "hunter2"']))
-            q = await until(ws, "confirm.request")
-            assert "always asks: credentials" in q["summary"], q
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approve)
-            if approve:
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                assert c["line"] == 'type #1 "hunter2"' and c.get("confirmed") is True, c
-                assert c["element"] == {"table": "t1", "n": 1}
-                await ack(ws, c)
-                assert (await work)[0].endswith("(ok)")
-            else:
-                assert "denied" in (await work)[0]
+            q = await blocked(ws)
+            assert "blocked by policy: credentials" in q["summary"], q
+            assert "denied" in (await work)[0]
 
     run(go())
 
@@ -1025,12 +998,8 @@ def test_rust_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, 
                 "computer.command.results",
                 results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")],
             )
-            q = await until(ws, "confirm.request")
-            assert "always asks: credentials" in q["summary"]
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == 'type "hunter2"' and c.get("confirmed") is True
-            await ack(ws, c)
-            assert (await work) == ['type "hunter2" (ok)']
+            q = await blocked(ws)
+            assert "blocked by policy: credentials" in q["summary"], q
+            assert "denied" in (await work)[0]
 
     run(go())

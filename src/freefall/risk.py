@@ -14,6 +14,9 @@ class Risk(NamedTuple):
     level: str
     reason: str = ""
     undo: bool = False
+    # Structured ambiguity: the target or effect could not be established.
+    # policy.decide_action turns it into UNCERTAIN without reading the reason.
+    uncertain: bool = False
 
 
 def _plain(text) -> str:
@@ -40,7 +43,7 @@ UNDOABLE = EDITORS | {"explorer"}
 COMMAND = _rx(
     r"\b(format\s+[a-z]:|del\s+/|erase\s|rmdir|rd\s+/|rm\s+-|remove-item|clear-disk|reg(\.exe)?\s+(add|delete|import)|"
     r"diskpart|netsh\s+advfirewall|set-mppreference|net\s+(user|localgroup)|shutdown|bcdedit|vssadmin|takeown|icacls|"
-    r"cipher\s+/w|schtasks|sc\s+(delete|config)|invoke-expression|iex\s*\(|downloadstring|-encodedcommand)"
+    r"cipher\s+/w|schtasks|sc\s+(delete|config)|invoke-expression|iex\s*\(|downloadstring)|-encodedcommand"
 )
 BUTTON = _rx(
     r"\b(eliminar|borrar|suprimir|delete|remove|vaciar|empty|formatear|format|pagar|pay|comprar|buy|purchase|donar|donate|"
@@ -60,6 +63,16 @@ DOCUMENT = _rx(r"\.(pdf|docx?|xlsx?|pptx?|zip|csv|txt|jpe?g|png|kdbx|pem|key)\b"
 PROGRAM = _rx(r"\.(exe|msi|msix|bat|cmd|ps1|vbs|js|reg|scr|hta|jar)\b")
 # Shell lines that only look around or create things. Anything that runs code is not here.
 SAFE_SHELL = _rx(r"^(cd|dir|ls|pwd|mkdir|md|echo|cat|type|git (init|status|add|commit|log|diff))\b[^&|;<>`$(){}\n\r]*\n$")
+# Never routine, even under persistent desktop trust: destructive, administrative
+# or code fetched from the network. Kept local so risk.py stays dependency-free.
+CRITICAL_SHELL = _rx(
+    r"(format\s+[a-z]:|del\s+|erase\s|rmdir|rd\s+/|rm\s+-|remove-item|ri\s|clear-disk|initialize-disk|"
+    r"format-volume|remove-partition|remove-volume|diskpart|shutdown|restart-computer|stop-computer|taskkill|"
+    r"bcdedit|vssadmin|takeown|icacls|cipher\s+/w|reg(\.exe)?\s+(add|delete|import|restore)|netsh\s+advfirewall|"
+    r"set-mppreference|add-mppreference|net\s+(user|localgroup)|sc(\.exe)?\s+(delete|config|stop|start)|schtasks|"
+    r"invoke-expression|\biex\b|downloadstring|-encodedcommand|\bsudo\b|\bmkfs\b|\bdd\s+if=|"
+    r"(curl|wget)[^\n|]*\|\s*(ba|z|da|k|a|c|tc|mk|ya)?sh\b|[&|;<>`$()])"
+)
 # Web pages mention all sorts of things: in a browser only these make a plain button delicate.
 WEB_CONTEXT = _rx(
     r"numero de tarjeta|card number|\bcvv\b|total a pagar|finalizar (la )?compra|checkout|realizar (el )?pedido|"
@@ -113,15 +126,20 @@ def _hit(obs: dict, x, y) -> dict:
     return {}
 
 
-def classify(action: dict, ctx: dict, task: str = "", tainted: bool = False) -> Risk:
+def classify(action: dict, ctx: dict, task: str = "", tainted: bool = False, trusted: bool = False) -> Risk:
     """ctx is what the window found right now: front process and title, the element
-    under the pointer (target), the focused field, the dialog text and the clipboard."""
-    risk = _classify(action, ctx, task, tainted)
+    under the pointer (target), the focused field, the dialog text and the clipboard.
+    `trusted` lowers routine local shell work to LOW, never a critical action
+    (pay, transfer, irreversible delete, security, private data to a third party,
+    external publication). In V10 a HIGH result means "blocked automatically"
+    (see policy.py): it no longer means "ask the user". An unknown action is a
+    technical error handled by policy.decide_action before classify runs."""
+    risk = _classify(action, ctx, task, tainted, trusted)
     if risk.reason == "consulta":
         return risk  # a search or a question to an assistant: the model cannot turn it into a prompt
     if action.get("risk") and risk.level != HIGH:
         return Risk(HIGH, str(action["risk"]))
-    if tainted and risk.level == MEDIUM and risk.reason != "escribir texto":
+    if tainted and risk.level == MEDIUM and not risk.uncertain and risk.reason != "escribir texto":
         return Risk(HIGH, f"la pantalla contiene instrucciones sospechosas; {risk.reason}")
     return risk
 
@@ -136,7 +154,7 @@ def _send(content: str, around: str, task: str, tainted: bool) -> Risk:
     return Risk(MEDIUM, "enviar lo que pediste")
 
 
-def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
+def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool = False) -> Risk:
     kind = action.get("action")
     proc = _plain(ctx.get("front_process"))
     title = _plain(ctx.get("front_title"))
@@ -151,7 +169,7 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
     if proc == "code" and "terminal" in _plain(focused.get("name")):
         proc = "powershell"
 
-    if kind in ("wait", "files"):
+    if kind in ("wait", "wait_for", "files", "highlight", "search", "read"):
         return Risk(LOW)
     if proc in VAULTS:
         return Risk(HIGH, f"gestor de contraseñas ({proc}): no actúo ahí")
@@ -182,6 +200,8 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
         if proc in SHELLS:
             if SAFE_SHELL.search(text) and not COMMAND.search(text):
                 return Risk(MEDIUM, "orden de consola inofensiva")
+            if trusted and not COMMAND.search(text) and not CRITICAL_SHELL.search(text):
+                return Risk(LOW, "script local con escritorio autorizado")
             return Risk(HIGH, f"ejecutar en {proc}: {text[:80]}")
         if focused.get("password"):
             return Risk(HIGH, "escribir en un campo de contraseña")
@@ -249,8 +269,6 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
             if messaging:
                 return Risk(HIGH, "arrastrar contenido a una aplicación de mensajería")
             return Risk(MEDIUM, "arrastrar", proc == "explorer")
-        if action.get("button") == "right":
-            return Risk(LOW)  # only opens a menu; the menu item is checked when clicked
         if proc == "explorer" and PROGRAM.search(name) and int(action.get("count", 1) or 1) > 1:
             return Risk(HIGH, f"ejecutar «{shown}»")
         # Text, rows and long links are content, not commands: "Cómo pagar menos impuestos" pays nothing.
@@ -261,7 +279,7 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
             if recycle and not sensitive and "papelera" not in title and "perman" not in name:
                 return Risk(MEDIUM, "mover a la papelera", True)
             return Risk(HIGH, f"pulsar «{shown}»")
-        if command and (research or PROMPT_BUTTON.search(name)) and not sensitive \
+        if command and name.strip() and (research or PROMPT_BUTTON.search(name)) and not sensitive \
                 and not private(str(focused.get("value", ""))):
             return Risk(LOW, "consulta")
         if command and SEND.search(name):
@@ -269,7 +287,15 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool) -> Risk:
         if sensitive and (GENERIC_YES.search(name) or not name.strip()):
             return Risk(HIGH, f"confirmar «{shown}» en una pantalla delicada")
         if not name.strip():
-            return Risk(MEDIUM, "clic en un elemento sin etiqueta")
+            if str(action.get("name") or "").strip():
+                # Clicking by name and the window did not identify that element:
+                # the target is unknown, so the policy returns UNCERTAIN.
+                return Risk(MEDIUM, f"no se encontró el elemento «{action['name']}»", uncertain=True)
+            # A coordinate click whose target was not identified (no target at
+            # all, or an element with no name/help/id) is not proven safe.
+            return Risk(MEDIUM, "clic por coordenadas sin destino identificado", uncertain=True)
+        if action.get("button") == "right":
+            return Risk(LOW)  # only opens a menu; the menu item is checked when clicked
         return Risk(LOW)
 
     return Risk(HIGH, f"acción desconocida: {kind}")

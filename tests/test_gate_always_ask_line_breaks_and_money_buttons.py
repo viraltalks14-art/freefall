@@ -19,6 +19,7 @@ it took effect. No real model, screen or key.
 import asyncio
 import json
 
+from test_server import blocked, is_block, summary
 import pytest
 
 from freefall.commands import parse_line
@@ -110,7 +111,7 @@ def test_a_line_break_then_more_text_leaves_a_single_line_field(platform, text, 
         kw = {**kw, "screen": screen}
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), cmd, **kw)
-        assert v.action == "deny" and len(asked) == 1, (cmd.raw, kw, v)
+        assert v.action == "deny" and v.policy_block and v.uncertain and asked == [], (cmd.raw, kw, v)
         v = run(gate(p).assess(cmd, None, "", **kw))
         assert v.force and not v.fast, (cmd.raw, v)
 
@@ -123,7 +124,7 @@ def test_macos_asks_for_a_line_break_then_more_in_a_single_line_field_whatever_t
     for kw in ({"targets": [row(email)], "screen": [row(email)]}, {}):
         asked = []
         v = verdict(gate("macos", asked=asked, answer=False), line(text), **kw)
-        assert v.action == "deny" and len(asked) == 1, (kw, v)
+        assert v.action == "deny" and v.policy_block and v.uncertain and asked == [], (kw, v)
 
 
 LETTERS = [
@@ -197,9 +198,8 @@ def test_login_with_a_line_break_in_one_typed_line_asks(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 20 21"
             await ack(ws, c)
-            q = await until(ws, "confirm.request")
+            q = await blocked(ws)
             assert q["summary"].startswith(typed), q
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             out = await work
             assert out[0].endswith("(ok)") and "denied" in out[1], out
 
@@ -237,10 +237,9 @@ def test_a_windows_or_linux_login_whose_only_credential_cue_is_the_password_fiel
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 20 21"
             await ack(ws, c)
-            kind, nxt = await _next(ws, "confirm.request", "computer.commands")
-            if kind == "confirm.request":
-                assert nxt["summary"].startswith(typed), nxt
-                await send(ws, "confirm.reply", confirm_id=nxt["confirm_id"], approved=False)
+            kind, nxt = await _next(ws, "say", "computer.commands")
+            if is_block(kind, nxt):
+                assert summary(nxt).startswith(typed), nxt
                 out = await work
                 assert out[0].endswith("(ok)") and "denied" in out[1], out
                 return "asked"
@@ -328,8 +327,8 @@ def test_money_buttons_ask_with_confirmations_off(platform, word):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), **kw)
-        assert v.action == "deny" and len(asked) == 1, (word, text, v)
-        assert "always asks: payment" in asked[0][1], (word, text, asked)
+        assert v.action == "deny" and v.policy_block and asked == [], (word, text, v)
+        assert "blocked by policy: payment" in v.reason, (word, text, v)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -382,7 +381,7 @@ def test_tab_in_an_editors_text_area_stays_in_it(app, name, text):
 def test_tab_elsewhere_still_asks(app, area):
     asked = []
     v = verdict(gate("macos", asked=asked, answer=False), line(r'type "Sam\thunter2"'), targets=[area], app=app)
-    assert v.action == "deny" and len(asked) == 1, (app, area, v)
+    assert v.action == "deny" and v.policy_block and v.uncertain and asked == [], (app, area, v)
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux"])
@@ -391,4 +390,4 @@ def test_tab_on_windows_and_linux_still_asks_in_any_area(platform):
     area = element(platform, 1, "area", "Body")
     asked = []
     v = verdict(gate(platform, asked=asked, answer=False), line(r'type "a\tb"'), targets=[row(area)])
-    assert v.action == "deny" and len(asked) == 1
+    assert v.action == "deny" and v.policy_block and v.uncertain and asked == []

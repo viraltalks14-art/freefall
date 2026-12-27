@@ -209,7 +209,7 @@ fn child_windows(
 
 /// The target's focus window as main defines it (thread focus, then caret,
 /// then active, then the topmost window, each the target's). The
-/// accessibility tree marks it as focused, so the gate asks before typing
+/// accessibility tree marks it as focused, so the safety policy blocks typing when the target is unknown
 /// into a password field there. `key_target` goes further only when focus
 /// and caret are null, and never to a window that is, holds or may be a
 /// password field.

@@ -349,11 +349,13 @@ def test_the_loop_logs_a_confirmation_and_its_answer(tmp_path):
     asyncio.run(brain.run("send it"))
     tel.close()
     events = record.read_jsonl(tel.path.read_text())
-    asked = [e for e in events if e["type"] == "confirm_asked"]
-    assert asked and asked[0]["ok"] is False and asked[0]["line"] == "press cmd+return"
+    # V10.1 logs the non-modal policy block, not a confirm_asked event.
+    assert not any(e["type"] == "confirm_asked" for e in events)
+    block = next(e for e in events if e["type"] == "timing" and e["command"] == "press cmd+return")
+    assert block["extra"]["verdict"] == "deny"
     turn = next(e for e in events if e["type"] == "turn")
     assert turn["grab_ms"] is not None and turn["encode_ms"] is not None
-    assert not w.inputs  # the denied key never reached the app
+    assert not w.inputs  # the blocked key never reached the app
 
 
 # ------------------------------------------------------------- Tart backend

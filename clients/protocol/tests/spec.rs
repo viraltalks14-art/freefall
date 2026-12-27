@@ -169,7 +169,6 @@ fn client_payloads_round_trip_with_every_field() {
     check::<CommandResult>(&s, "CommandResult");
     check::<InputNack>(&s, "InputNack");
     check::<TaskAction>(&s, "TaskAction");
-    check::<ConfirmReply>(&s, "ConfirmReply");
     check::<ClientState>(&s, "ClientState");
     check::<FrameMeta>(&s, "FrameMeta");
     check::<LiveStart>(&s, "LiveStart");
@@ -197,11 +196,9 @@ fn brain_payloads_round_trip_with_every_field() {
 
 #[test]
 fn unknown_fields_and_wrong_directions_are_refused() {
-    let bad = ClientEvent::decode(
-        "confirm.reply",
-        json!({"confirm_id": "1", "approved": true, "extra": 1}),
-    );
+    let bad = ClientEvent::decode("say", json!({"text": "hi"}));
     assert!(bad.is_err());
+    assert!(ClientEvent::decode("confirm.reply", json!({})).is_err());
     assert!(ClientEvent::decode("say", json!({"text": "hi"})).is_err());
     assert!(ClientEvent::decode("no.such.event", json!({})).is_err());
     assert!(ClientEvent::decode("live.stop", json!({"x": 1})).is_err());

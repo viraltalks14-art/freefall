@@ -288,7 +288,25 @@ def test_safety_decision_handling():
         width=1280,
         height=800,
     )
-    assert len(confirm) == 1 and "Confirmation required" in confirm[0]
+    # Gemini's request for a confirmation is not a permission dialog. The
+    # resulting action is routed through Freefall's local safety gate.
+    assert confirm == ["click 640 400"]
+
+    blocked_by_strict_provider = action_to_lines(
+        "click",
+        {
+            "x": 500,
+            "y": 500,
+            "safety_decision": {
+                "decision": "require_confirmation",
+                "explanation": "Sends payment",
+            },
+        },
+        width=1280,
+        height=800,
+        require_confirmation_blocks=True,
+    )
+    assert len(blocked_by_strict_provider) == 1 and "Confirmation required" in blocked_by_strict_provider[0]
 
     allowed = action_to_lines(
         "click",

@@ -147,9 +147,14 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                     if event["type"] == "error":
                         errors.append(data.get("message", ""))
                     elif event["type"] == "confirm.request":
-                        # The user says yes; the count goes in the outcome.
+                        # V10 has no interactive action-confirmation protocol.
+                        # Never auto-approve in a benchmark: make any residual
+                        # confirmation an explicit test failure instead.
                         asked.append(data.get("summary") or data.get("line") or "?")
-                        await _send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                        raise AssertionError(
+                            "routine benchmark request emitted forbidden confirm.request: "
+                            + (asked[-1] or "unknown action")
+                        )
                     elif event["type"] == "task.updated" and data.get("title") == case.text:
                         state = data.get("state", state)
                     elif event["type"] == "computer.commands":
@@ -177,6 +182,7 @@ ALL = CASES + (STILL_PAGE,)
 @pytest.mark.parametrize("case", ALL, ids=[c.id for c in ALL])
 def test_everyday_request_first_try(case, monkeypatch):
     mac, outcome = asyncio.run(run_case(case, monkeypatch))
+    assert outcome.confirmations == (), f"{case.id} emitted a forbidden confirmation: {outcome.confirmations}"
     why = case.check(mac, outcome)
     print(f"\n{case.id}: {'correct' if why is None else 'wrong: ' + why} | lines {mac.lines} | {outcome}")
     MEASURED[case.id] = why is None

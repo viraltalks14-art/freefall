@@ -437,7 +437,7 @@ def test_background_point_goes_through_session_brain_and_wire_sink(monkeypatch):
                         if event["type"] == "computer.safety.started":
                             safety += 1
                         elif event["type"] == "confirm.request":
-                            await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                            raise AssertionError("pointer task emitted forbidden confirm.request")
                         elif event["type"] == "computer.commands":
                             item = data["cmds"][0]
                             sent.append((item["line"], item["mode"], item.get("target")))

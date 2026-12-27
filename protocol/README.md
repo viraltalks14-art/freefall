@@ -58,7 +58,7 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
-- A client without UI denies every `confirm.request`.
+- V10 has no action-confirmation protocol. The shared policy blocks critical actions and rejects invalid or uncertain targets without a modal request.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines

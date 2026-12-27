@@ -143,20 +143,24 @@ def test_a_refused_drag_still_ends_the_task():
 
 
 async def serve_asking(ws, work, refuse, asks):
-    """As serve, and say yes to every question, keeping what each one said."""
+    """Collect posted commands, say notices and any forbidden confirm.request."""
     got, seq = [], 17
-    while not work.done():
+    while True:
         nxt = asyncio.create_task(ws.recv())
         await asyncio.wait({work, nxt}, return_when=asyncio.FIRST_COMPLETED)
+        done_now = work.done()
         if not nxt.done():
             nxt.cancel()
             await asyncio.gather(nxt, return_exceptions=True)
-            break
+            if done_now:
+                break
+            continue
         event = json.loads(nxt.result())
         data = event["data"]
         if event["type"] == "confirm.request":
-            asks.append((len(got), data["summary"]))
-            await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+            asks.append((len(got), "confirm.request"))
+        elif event["type"] == "say":
+            asks.append((len(got), data.get("text", "")))
         elif event["type"] == "computer.commands":
             command = data["cmds"][0]
             got.append(command["line"])
@@ -164,13 +168,15 @@ async def serve_asking(ws, work, refuse, asks):
             seq += 1
             await asyncio.sleep(0.05)
             await picture(ws, seq, ("black", "white")[seq % 2])
+        if done_now:
+            break
     return got
 
 
 @pytest.mark.parametrize("confirmations", [False, True])
-def test_a_refused_text_with_a_return_counts_as_sent(confirmations):
-    """`type "a\\nb"` in a chat: the Return may have sent "a" before the app
-    found the window over the place. Typed again, it asks as a second send."""
+def test_a_refused_text_with_a_return_is_never_resent_unasked(confirmations):
+    """V10.1: a line that may already have sent text is blocked, not retried
+    after a confirmation; there is no confirm.request route."""
 
     async def run():
         async with client("background", target_app="FixtureApp", platform="windows") as (ws, s):
@@ -180,10 +186,9 @@ def test_a_refused_text_with_a_return_counts_as_sent(confirmations):
             work = asyncio.create_task(b.run("send Sam a message in the chat"))
             asks = []
             got = await serve_asking(ws, work, lambda line, i: "off_target_window" if i == 0 else None, asks)
-            assert (await asyncio.wait_for(work, 5)).status == "done"
-            assert got == ['type "a\\nb"', 'type "a\\nb"', 'done "sent"']
-            again = [summary for before, summary in asks if before == 1]
-            assert again and "sends again" in again[-1], asks
+            assert (await asyncio.wait_for(work, 5)).status == "stopped"
+            assert got == []
+            assert not any("confirm.request" in text for _, text in asks), asks
 
     asyncio.run(run())
 
@@ -198,8 +203,8 @@ def test_control_a_refused_key_posted_nothing_and_does_not_count_as_sent():
             work = asyncio.create_task(b.run("send Sam a message in the chat"))
             asks = []
             got = await serve_asking(ws, work, lambda line, i: "off_target_window" if i == 0 else None, asks)
-            assert (await asyncio.wait_for(work, 5)).status == "done"
-            assert got == ["press enter", "press enter", 'done "sent"']
-            assert not any("sends again" in summary for _, summary in asks), asks
+            assert (await asyncio.wait_for(work, 5)).status == "stopped"
+            assert got == []
+            assert not any("confirm.request" in text for _, text in asks), asks
 
     asyncio.run(run())

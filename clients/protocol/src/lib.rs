@@ -25,7 +25,6 @@ pub mod ev {
     pub const TASK_ACTIVATE: &str = "task.activate";
     pub const TASK_DISMISS: &str = "task.dismiss";
     pub const TASK_FINISH: &str = "task.finish";
-    pub const CONFIRM_REPLY: &str = "confirm.reply";
     pub const CLIENT_STATE: &str = "client.state";
     pub const FRAME_META: &str = "media.frame.meta";
     pub const LIVE_START: &str = "live.start";
@@ -45,7 +44,6 @@ pub mod ev {
     pub const COMMANDS: &str = "computer.commands";
     pub const SAFETY_STARTED: &str = "computer.safety.started";
     pub const SAFETY_FINISHED: &str = "computer.safety.finished";
-    pub const CONFIRM_REQUEST: &str = "confirm.request";
     pub const INK_DRAW: &str = "ink.draw";
     pub const SAY: &str = "say";
     /// The words so far of a say line still streaming: display only, and
@@ -61,7 +59,7 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 18] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -70,7 +68,6 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::TASK_ACTIVATE,
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
-    ev::CONFIRM_REPLY,
     ev::CLIENT_STATE,
     ev::FRAME_META,
     ev::LIVE_START,
@@ -82,13 +79,12 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 16] = [
+pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
     ev::SAFETY_STARTED,
     ev::SAFETY_FINISHED,
-    ev::CONFIRM_REQUEST,
     ev::INK_DRAW,
     ev::SAY,
     ev::SAY_PARTIAL,
@@ -257,12 +253,6 @@ pub struct InputNack {
     pub released: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct ConfirmReply {
-    pub confirm_id: String,
-    pub approved: bool,
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f64,
@@ -404,15 +394,6 @@ pub struct Commands {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct ConfirmRequest {
-    pub confirm_id: String,
-    #[serde(default)]
-    pub cmd_id: Option<String>,
-    pub summary: String,
-    pub countdown_s: f64,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Say {
     pub text: String,
 }
@@ -447,7 +428,6 @@ pub enum BrainEvent {
     SessionCreated(SessionCreated),
     Label(LabelUpdated),
     Commands(Commands),
-    ConfirmRequest(ConfirmRequest),
     Say(Say),
     Error(ErrorEvent),
     AxQuery(AxQuery),
@@ -475,7 +455,6 @@ impl BrainEvent {
                 }
                 BrainEvent::Commands(batch)
             }
-            ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),

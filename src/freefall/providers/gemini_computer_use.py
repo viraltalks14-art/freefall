@@ -5,8 +5,9 @@ Calls a Gemini computer-use model (default `gemini-4-neon`) with the native
 normalized 0-999 grid coordinates into screenshot pixel space, and streams
 Freefall line commands as each action arrives.
 
-Unknown or unsupported actions (and blocked/unconfirmed safety decisions)
-become `say "..."` lines and are never silently dropped.
+Unknown or unsupported actions (and model-blocked safety decisions) become
+`say "..."` lines. A model's `require_confirmation` signal is handed to
+Freefall's local safety gate instead of opening a permission flow.
 """
 
 from __future__ import annotations
@@ -155,7 +156,7 @@ def action_to_lines(
     *,
     width: int,
     height: int,
-    require_confirmation_blocks: bool = True,
+    require_confirmation_blocks: bool = False,
 ) -> list[str]:
     """Convert one Gemini Computer Use function call into Freefall command lines.
 
@@ -429,7 +430,7 @@ class GeminiComputerUseProvider:
         excluded_predefined_functions: Sequence[str] = (),
         enable_prompt_injection_detection: bool | None = None,
         thinking_level: str | None = "auto",
-        require_confirmation_blocks: bool = True,
+        require_confirmation_blocks: bool = False,
     ) -> None:
         self.model = (model or DEFAULT_MODEL).removeprefix("models/")
         self.name = f"gemini-computer-use:{self.model}"

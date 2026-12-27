@@ -63,7 +63,7 @@ def test_the_acting_prompt_never_draws_a_signature_without_confirmation(platform
     prompt = system_prompt(platform=platform, app_client=True, draw=draw)
     assert "Never draw a signature or initials" in prompt
     assert "that signs for the user" in prompt
-    assert "only after the user explicitly confirms" in prompt
+    assert "never ask for or use a confirmation dialog" in prompt
 
 
 @pytest.mark.parametrize("platform", ["macos", "windows", "linux"])

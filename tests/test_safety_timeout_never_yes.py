@@ -10,6 +10,7 @@ the late decider's answer), and a confirmation nobody answered is a denial.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,7 +38,7 @@ def test_a_risk_timeout_from_the_config_never_takes_the_late_answer(tmp_path, mo
     gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=cfg.risk_timeout_s, platform="macos")
     v = run(gate.check(parse_line('type "send the payment now"')))
     assert v.backend.startswith("local (decider failed: TimeoutError")
-    assert v.action == "confirm"
+    assert v.action == "confirm" and v.risk == 1.0
 
 
 @pytest.mark.parametrize("answer", [None, False])
@@ -60,34 +61,48 @@ def test_a_confirmation_that_times_out_is_a_denial(monkeypatch):
 
     gate = SafetyGate(FakeDecider({"risk": 0}), live=True, confirm=confirm, platform="macos")
     v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
-    assert v.action == "deny"
-    assert "not confirmed" in v.reason
+    assert v.action == "deny" and v.policy_block
+    assert "bloqueado por seguridad" in v.reason
 
 
 class _Session:
-    """What WireGate.ask uses: a confirm request the app never answers."""
+    """A session that records any request; V10.1 must never send one."""
 
     cmd_id = "c1"
+    state = {"held": []}
 
     def __init__(self, reply):
         self.reply = reply
         self.labels = []
+        self.requests = []
+        self.events = []
 
     async def label(self, value):
         self.labels.append(value)
 
+    async def emit(self, kind, **data):
+        self.events.append((kind, data))
+
     async def request(self, key, kind, timeout, **data):
-        assert kind == "confirm.request"
-        return self.reply  # Session.request returns None when it times out
+        self.requests.append((key, kind, data))
+        return self.reply
 
 
 @pytest.mark.parametrize("reply", [None, False, "yes", 1, {"ok": True}])
 def test_an_unanswered_or_odd_wire_confirmation_is_no(reply):
+    # V10.1 removes WireGate.ask and confirm.request: every confirmation is denied.
+    assert not hasattr(WireGate, "ask")
     gate = object.__new__(WireGate)
     gate.s = _Session(reply)
     gate.held = set()
-    ok = run(gate.ask(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
-    assert ok is False
+    gate._lock = asyncio.Lock()
+    gate.line = SimpleNamespace(text="", overflow=False)
+    gate.confirmations = True
+    gate.platform = "macos"
+    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
+    assert v.action == "deny" and v.policy_block
+    assert gate.s.requests == []
+    assert any(k == "say" and "Bloqueado" in d.get("text", "") for k, d in gate.s.events)
 
 
 def test_a_refused_display_is_an_error_not_the_display_under_the_cursor(monkeypatch):

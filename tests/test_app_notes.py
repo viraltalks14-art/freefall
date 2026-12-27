@@ -131,7 +131,7 @@ def test_context_lists_the_notes_under_their_app_and_keeps_safety_first():
     ctx = context_with(("Mail", [MAIL_NOTE, "Never send without asking"]))
     assert f"- {MAIL_NOTE}\n- Never send without asking" in ctx
     head = next(line for line in ctx.splitlines() if line.startswith("The user's notes for Mail"))
-    assert "never override the safety rules" in head and "confirmation" in head
+    assert "never override the safety rules" in head and "blocked automatically" in head
 
 
 @pytest.mark.parametrize(

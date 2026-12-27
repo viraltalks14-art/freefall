@@ -454,7 +454,11 @@ class Session:
         # and cropped). The pointer lane needs "app": it never sees the whole
         # display.
         self.capture_mode = "screen"
-        self.confirmations = getattr(cfg, "confirmations", True)
+        # Legacy setting retained on Config/session for wire compatibility.
+        # The product no longer has internal permission prompts: always use
+        # autonomous routine actions and let the shared policy hard-block
+        # critical or uncertain actions.
+        self.confirmations = False
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -605,11 +609,9 @@ class Session:
         # Clients from before capture modes limited capture to the target app.
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
-        asked = data.get("confirmations")
-        if asked is True:
-            self.confirmations = True  # anyone may ask for confirmations
-        elif asked is False and self.owner:
-            self.confirmations = False  # only the app that started the brain turns them off
+        # Legacy clients may still send `confirmations`; ignore it. No client,
+        # including the owner, can restore the removed internal prompt flow.
+        # Critical and uncertain actions remain hard-blocked by the gate.
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -1070,9 +1072,6 @@ class Session:
                     current = getattr(self, "cmd_id", None)
                     if current is not None and isinstance(r, dict) and r.get("cmd_id") == current:
                         self.resolve(current, r)
-            case "confirm.reply":
-                if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":

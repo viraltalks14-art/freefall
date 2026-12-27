@@ -86,11 +86,11 @@ def test_a_remembered_value_is_scrubbed_wherever_it_appears():
 
 
 def test_the_kind_comes_from_the_gate_reason():
-    assert typed_kind("always asks: credentials: the focused field is a password field, or could not be read") == (
+    assert typed_kind("blocked by policy: credentials: the focused field is a password field, or could not be read") == (
         "password"
     )
-    assert typed_kind('always asks: credentials: field "Username"') == "credential"
-    assert typed_kind('always asks: payment: field "CVV"') == "payment"
+    assert typed_kind('blocked by policy: credentials: field "Username"') == "credential"
+    assert typed_kind('blocked by policy: payment: field "CVV"') == "payment"
     assert typed_kind("") == "text" and typed_kind(None) == "text"
     assert typed_text.kind_of("4111 1111 1111 1112") == "text"  # fails the card checksum
 
@@ -255,8 +255,8 @@ def test_app_session_writes_no_typed_value(monkeypatch, tmp_path, capfd):
                         event = json.loads(await ws.recv())
                         kind, data = event["type"], event["data"]
                         if kind == "confirm.request":
-                            asked.append(data["summary"])
-                            await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                            asked.append(data.get("summary", "unknown action"))
+                            raise AssertionError("sensitive-field task emitted forbidden confirm.request")
                         elif kind == "computer.commands":
                             for c in data["cmds"]:
                                 sent.append(c)
@@ -265,7 +265,7 @@ def test_app_session_writes_no_typed_value(monkeypatch, tmp_path, capfd):
                                     "computer.command.results",
                                     results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)],
                                 )
-                        elif kind == "task.updated" and data.get("state") == "done":
+                        elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed", "cancelled"):
                             break
                 hub_sessions = list(hub.sessions)
                 for x in hub_sessions:
@@ -274,12 +274,12 @@ def test_app_session_writes_no_typed_value(monkeypatch, tmp_path, capfd):
 
     asyncio.run(run())
     lines = [c["line"] for c in sent]
-    # The client got the values (it types them), the password only with the user's yes.
-    assert f'type #1 "{PASSWORD}"' in lines and f'type #2 "{CARD}"' in lines and f'type #3 "{PLAIN}"' in lines
-    assert next(c for c in sent if c["line"].startswith("type #1")).get("confirmed") is True
-    assert len(asked) >= 2  # the password and the card number asked first
+    # V10.1 blocks credential typing non-modally: no confirmation is asked
+    # and no sensitive value reaches the client or any file/log.
+    assert lines == [] and asked == []
     out = capfd.readouterr()
     assert leaks(tmp_path, out.out + out.err) == []
     logged = "".join(p.read_text() for p in (tmp_path / "runs").iterdir())
-    assert "[typed 17 chars: password]" in logged or "[typed 17 chars: credential]" in logged
-    assert "[typed 19 chars: card number]" in logged and "[typed 24 chars: text]" in logged
+    assert PASSWORD not in logged and CARD not in logged and PLAIN not in logged
+    # The scrubber still records only length and kind, never the value.
+    assert "[typed 17 chars: password]" in logged

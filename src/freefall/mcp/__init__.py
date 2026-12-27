@@ -162,7 +162,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
         without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent.
         A task list: `text` with one numbered or bulleted line per task (two or more) runs them
-        one after another, each checked and confirmed on its own; `list` holds every task_id.
+        one after another; each action passes the central policy and critical actions are blocked
+        non-modally. `list` holds every task_id.
         A failed task stops the list unless a line says "keep going if one fails"; the tasks
         that did not start end "stopped" with a note. While a task runs this refuses as busy."""
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
@@ -180,7 +181,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     @m.tool()
     async def freefall_tasks() -> list[dict]:
         """List this session's active, queued, done and stopped tasks. Each has `outcome`:
-        "needs_input" (done on a question for the user: bring it back to them), "completed",
+        "needs_input" (missing information needed to continue), "completed",
         "stopped", or null while active or queued."""
         return await bridge.call("tasks")
 

@@ -1,5 +1,5 @@
 //! Client-side safety: Esc twice stops everything, user input interrupts the
-//! agent, the session mode gates every command, and confirmations default to
+//! agent, the session mode gates every command, and V10.1 has no confirmations:
 //! deny. Mirrors `KillSwitch` and `InputArbiter` in the Swift client.
 
 use crate::protocol::Mode;
@@ -126,14 +126,6 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ConfirmPolicy {
-    #[default]
-    Deny,
-    Approve,
-}
-
 /// May a command with `cmd_mode` run in a session in `session_mode`?
 /// Err is the `bad_command` reason sent back.
 pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: bool, bound: bool) -> Result<(), String> {
@@ -225,6 +217,5 @@ mod tests {
             "guide never acts, even bound and consented"
         );
         assert!(check_mode(Mode::Guide, Some(Mode::Guide), true, true).is_err());
-        assert_eq!(ConfirmPolicy::default(), ConfirmPolicy::Deny);
     }
 }

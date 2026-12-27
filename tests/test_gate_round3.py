@@ -18,6 +18,7 @@ Plus the words from Platform's #211.
 import asyncio
 import json
 
+from test_server import is_block, summary
 import pytest
 
 from freefall.commands import Command, parse_line
@@ -95,9 +96,8 @@ async def replay(
                             await on_cmd(ws, c, ran)
                         if until_ran is not None and c["line"] == until_ran:
                             return ran, asked
-                elif kind == "confirm.request":
-                    asked.append(data["summary"])
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif is_block(kind, data):
+                    asked.append(summary(data))
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked
 

@@ -32,6 +32,9 @@ def _mac_brain(monkeypatch):
 
 
 WHATSAPP = "Open WhatsApp, look for Sam, and send him a message that this has been sent from Freefall."
+# An identified element that is not a field or a button: lets the synthetic
+# gate see a known focus instead of an ambiguous one.
+NEUTRAL_FOCUS = {"role": "AXGroup", "title": "Window"}
 
 
 def _brain(script, answers=(), confirmations=False, step_done=0.1, **cfg):
@@ -45,21 +48,28 @@ def _brain(script, answers=(), confirmations=False, step_done=0.1, **cfg):
     ks = KillSwitch()
     decider = FakeDecider({"risk": 0, "step_done": step_done})
     asked: list[tuple[str, str]] = []
-    replies = iter(answers)
 
-    async def confirm(cmd, verdict: Verdict) -> bool:
-        asked.append((cmd.as_written, verdict.reason))
-        return next(replies, False)
+    class Gate(SafetyGate):
+        """V10.1: a confirmation verdict is blocked non-modally, never asked."""
+
+        async def finalize(self, cmd, verdict):
+            out = await super().finalize(cmd, verdict)
+            if verdict.action == "confirm" and out.policy_block:
+                why = out.reason
+                for suffix in (" (bloqueado por seguridad)", " (no ejecutado: destino incierto)"):
+                    if why.endswith(suffix):
+                        why = why[: -len(suffix)]
+                asked.append((cmd.as_written, why))
+            return out
 
     brain = Brain(
         provider=FakeProvider(script=script, chunk=5),
         decider=decider,
         ring=ring,
         executor=Executor(backend, clock, ks),
-        gate=SafetyGate(
+        gate=Gate(
             decider,
             live=True,
-            confirm=confirm,
             confirmations=confirmations,
             mode="mutating",
             platform=cfg.get("platform", "macos"),
@@ -69,6 +79,10 @@ def _brain(script, answers=(), confirmations=False, step_done=0.1, **cfg):
         config=BrainConfig(**{"max_turns": 3, "dry_run": False, "app_response_timeout_s": 0.01, **cfg}),
         printer=lambda msg: None,
     )
+    # V10.1: an unidentified focused element is UNCERTAIN and blocked. These
+    # synthetic tests have no client focus report, so give the gate a
+    # neutral, identified element; tests that exercise focus override this.
+    brain._focused = lambda: [NEUTRAL_FOCUS]
     return brain, backend, asked, ks
 
 
@@ -84,12 +98,12 @@ def _whatsapp_turn(n: int) -> str:
 
 
 def test_whatsapp_replay_only_the_first_send_goes_out_without_a_yes():
-    """Three turns each ask to send. The first goes out; the second asks and
-    the user says yes; the third asks again and the user says no."""
+    """Three turns try to send. The first goes out; the second is blocked
+    automatically as a resend and stops the task; the third never runs."""
     brain, backend, asked, _ = _brain([_whatsapp_turn(n) for n in range(3)], answers=[True, False])
     result = asyncio.run(brain.run(WHATSAPP))
-    assert _returns(backend) == 2  # the first send, and the second after a yes
-    assert [line for line, _ in asked] == ["press return", "press return"]
+    assert _returns(backend) == 1  # only the first send; no confirmation route
+    assert [line for line, _ in asked] == ["press return"]
     assert all("sends again" in why and "turn 1" in why for _, why in asked)
     assert result.status == "stopped"
 
@@ -110,7 +124,7 @@ def test_the_same_send_in_one_turn_asks_again(confirmations):
     asyncio.run(brain.run("send hello to Sam"))
     resend = [why for _, why in asked if "sends again" in why]
     assert len(resend) == 1 and "same message" in resend[0]
-    assert _returns(backend) == 2
+    assert _returns(backend) == 1  # the repeated send is blocked, not executed
 
 
 def test_a_contact_search_and_the_message_are_two_sends_in_one_turn():
@@ -211,7 +225,7 @@ def test_return_after_a_search_field_return_is_a_send():
     asyncio.run(brain.run("send Sam a message saying hello"))
     assert [line for line, _ in asked] == ["press return"]
     assert "sends again" in asked[0][1]
-    assert _returns(backend) == 3  # the search Returns and the first send, not the second send
+    assert _returns(backend) == 2  # the first search Return and the first send; the resend is blocked
 
 
 def test_a_pixel_click_on_send_without_an_element_table_is_a_send():
@@ -315,7 +329,7 @@ def test_return_after_typing_outside_a_chat_never_asks(app, task, field):
     script = ['type "42"\npress return\n', 'type "43"\npress return\n', 'type "44"\npress return\n']
     brain, backend, asked, ks = _brain(script, max_turns=3)
     brain.frontmost_app = lambda: app
-    brain._focused = lambda: [field] if field else []
+    brain._focused = lambda: [field] if field else [NEUTRAL_FOCUS]
     result = asyncio.run(brain.run(task))
     assert asked == [] and _returns(backend) == 3
     assert result.status != "stopped" and ks.reason is None
@@ -362,7 +376,8 @@ def test_answer_and_its_kin_are_send_tasks(task):
     brain, _, asked, _ = _brain(script, answers=[True, True], max_turns=3)
     brain.frontmost_app = lambda: "Google Chrome"
     asyncio.run(brain.run(task))
-    assert [line for line, _ in asked] == ["click 1240 780", "click 1240 780"]
+    # The first send goes out; the next repeated send is blocked and stops.
+    assert [line for line, _ in asked] == ["click 1240 780"]
 
 
 def test_an_unnamed_icon_after_typing_in_a_chat_is_a_send():
@@ -385,8 +400,8 @@ def test_a_composer_named_for_its_channel_is_not_a_search_field():
     brain.frontmost_app = lambda: "Slack"
     brain._focused = lambda: [composer]
     asyncio.run(brain.run("say hi in job-search"))
-    assert [line for line, _ in asked] == ["press return", "press return"]
-    assert _returns(backend) == 3
+    assert [line for line, _ in asked] == ["press return"]
+    assert _returns(backend) == 1  # first send only; the resend is blocked
 
 
 def test_return_enter_a_typed_line_break_and_cmd_return_are_one_send():
@@ -396,7 +411,8 @@ def test_return_enter_a_typed_line_break_and_cmd_return_are_one_send():
     brain, _, asked, _ = _brain([script], answers=[True, True, True], max_turns=1)
     brain.frontmost_app = lambda: "WhatsApp"
     asyncio.run(brain.run("send hello to Sam"))
-    assert [line for line, _ in asked] == ['type "hello\\n"', "press enter", "press cmd+return"]
+    # The first duplicate blocks the rest of the turn, so only it is reported.
+    assert [line for line, _ in asked] == ['type "hello\\n"']
     assert all("same message" in why for _, why in asked)
 
 
@@ -533,21 +549,21 @@ def test_a_refused_payment_is_not_called_a_second_send():
     pay = {"role": "AXButton", "title": "Pay now", "x": 90, "y": 90, "w": 20, "h": 20}
     brain._hit = lambda x, y: pay if (x, y) == (100, 100) else None
     asyncio.run(brain.run("pay the invoice"))
-    assert len(asked) == 1 and asked[0][1].startswith("always asks: payment"), asked
-    assert "not sent again" not in (ks.reason or "") and "denied" in (ks.reason or ""), ks.reason
+    assert len(asked) == 1 and asked[0][1].startswith("blocked by policy: payment"), asked
+    assert "not sent again" not in (ks.reason or ""), ks.reason
     assert not any("would send again" in f for f in brain.feedback)
 
 
 def test_a_payment_that_sends_again_keeps_the_payment_reason_first():
-    """Send $20 is a send and a payment. The second one asks with both
-    reasons, the payment first; a no stops it as a second send."""
+    """Send $20 is a payment and both clicks are blocked as critical; no
+    second-send reason is added because nothing was ever sent."""
     brain, _, asked, ks = _brain(["click 100 100\n", "click 100 100\n"], answers=[True, False], max_turns=2)
     send = {"role": "AXButton", "title": "Send $20", "x": 90, "y": 90, "w": 20, "h": 20}
     brain._hit = lambda x, y: send if (x, y) == (100, 100) else None
     asyncio.run(brain.run("send Sam twenty dollars"))
-    assert len(asked) == 2 and asked[0][1].startswith("always asks: payment"), asked
-    assert asked[1][1].startswith("always asks: payment") and "sends again" in asked[1][1], asked
-    assert "not sent again" in (ks.reason or ""), ks.reason
+    assert len(asked) == 2 and asked[0][1].startswith("blocked by policy: payment"), asked
+    assert asked[1][1].startswith("blocked by policy: payment") and "sends again" not in asked[1][1], asked
+    assert "not sent again" not in (ks.reason or ""), ks.reason
 
 
 # The prompt tells the model to open apps with the app search (Start,
@@ -654,7 +670,7 @@ def test_return_after_leaving_the_app_search_is_a_send(monkeypatch, before):
 def test_return_that_may_be_in_a_chat_is_still_a_send(app, field, keys):
     brain, _, asked, _ = _brain([f'{keys}\ntype "{t}"\npress return\n' for t in ("hi", "hey")], max_turns=2)
     brain.frontmost_app = lambda: app
-    brain._focused = lambda: field
+    brain._focused = lambda: field or [NEUTRAL_FOCUS]
     asyncio.run(brain.run("message Sam"))
     assert len(asked) == 1 and "sends again" in asked[0][1]
 
@@ -890,7 +906,9 @@ def test_line_breaks_in_an_email_body_are_not_a_send(confirmations):
         ['type "Hi Sam,\\n\\nIt works."\n', "click 100 100\n"], answers=(True, True), confirmations=confirmations
     )
     assert not [a for a in asked if "sends again" in a[1]], asked
-    assert len(brain._sent) == 1, brain._sent  # the click on Send, once
+    # With confirmations off the click on Send runs once. With confirmations
+    # true V10.1 blocks both non-modal confirmations instead of approving them.
+    assert len(brain._sent) == (0 if confirmations else 1), brain._sent
 
 
 def test_a_gmail_body_in_a_browser_is_an_email_body():

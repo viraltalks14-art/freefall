@@ -11,7 +11,7 @@ partial class App {
   SpeechRecognitionEngine ear; SpeechSynthesizer mouth;
   readonly List<string> held = new List<string>(), queued = new List<string>();
   HashSet<string> spoken = new HashSet<string>(); DateTime spokenEnd = DateTime.MinValue;
-  bool holding, confirming, queuedVoice = true;
+  bool holding, queuedVoice = true;
   System.Windows.Forms.Timer keyWatch;
 
   void BuildVoice() {
@@ -36,21 +36,12 @@ partial class App {
     FormClosing += delegate { CloseEar(); if (mouth != null) mouth.Dispose(); mouth = null; };
   }
 
-  static void SetFlag(string key, bool on) {
-    var keep = new List<string>();
-    try { keep.AddRange(File.ReadAllLines(Perms).Where(l => l != key && l != "")); } catch (IOException) { }
-    if (on) keep.Add(key);
-    Directory.CreateDirectory(Path.GetDirectoryName(Perms));
-    File.WriteAllLines(Perms, keep.ToArray());
-  }
   void MicState(string text, bool open) { micState.Text = text; micState.ForeColor = open ? Color.Red : Color.DimGray; }
 
   bool MicAllowed() {
-    if (Has("mic")) return true;
-    if (MessageBox.Show(this, "Freefall usará el micrófono solo mientras mantengas pulsado Hablar o tengas activo el modo conversación.\r\n\r\n" +
-        "El audio se reconoce en este PC: no se guarda ni se envía. El texto reconocido se trata como un mensaje escrito y va a ChatGPT.\r\n\r\n" +
-        "Se recuerda; puedes revocarlo en Permisos. ¿Permitir?", "Micrófono", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
-    SetFlag("mic", true);
+    // V10: no permission dialog. The microphone is used only while Hablar is held
+    // or conversation mode is on; Windows' own privacy settings still apply.
+    if (!Has("mic")) { SetFlag("mic", true); Say("Micrófono listo: solo se usa mientras mantienes Hablar o activas Conversación."); }
     return true;
   }
 
@@ -117,7 +108,7 @@ partial class App {
     }
     keyWatch.Start();
   }
-  // The microphone permission dialog can outlast the key press: is the key or button still held?
+  // The key or button may already be released when recognition starts.
   bool Pressing() {
     return (Control.MouseButtons & MouseButtons.Left) != 0 || (Native.GetAsyncKeyState(0x78) & 0x8000) != 0;
   }
@@ -142,7 +133,6 @@ partial class App {
   void Heard(string text) {
     if (IsStop(text)) { Hush(); queued.Clear(); Say("Tú (voz): " + text); Halt(); return; }
     Hush();
-    if (confirming) { Say("Responde a la confirmación en pantalla."); return; }
     if (busy || !ready) { queued.Add(text); queuedVoice = true; Say("(en cola) " + text); return; }
     Submit(text, true);
   }

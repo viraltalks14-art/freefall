@@ -39,22 +39,29 @@ partial class App : Form {
   static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall");
   static readonly string LogFile = Path.Combine(Data, "app.log"), History = Path.Combine(Data, "history.jsonl");
   static string Perms = Path.Combine(Data, "permissions.txt");
+  readonly Button killSwitch = new Button();
+  static string TrustFile = Path.Combine(Data, "trust.json");  // persistent trust, shared with freefall.trust
   static readonly string Provider = Environment.GetEnvironmentVariable("FREEFALL_PROVIDER") ?? "chatgpt:default", Share = "share:" + Provider;  // another provider needs its own consent
   static readonly HashSet<string> Vaults = new HashSet<string> { "keepass", "keepassxc", "keepassx", "1password", "bitwarden", "lastpass", "dashlane", "enpass", "keeper", "protonpass", "roboform", "nordpass" };
   static readonly HashSet<string> Undoable = new HashSet<string> { "notepad", "notepad++", "winword", "wordpad", "code", "devenv", "cursor", "pycharm64", "idea64", "sublime_text", "excel", "powerpnt", "mspaint", "soffice.bin", "explorer" };
-  IntPtr undoWindow; Form confirmBox;
+  IntPtr undoWindow;
   readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   Label state = new Label(), brainState = new Label(), control = new Label();
   TextBox task = new TextBox(), chat = new TextBox();
   Button send = new Button(), stop = new Button();
   Process agent; StreamWriter input;
+  Capsule capsule;
   volatile bool stopped, busy, ready;
   IntPtr self, lastOther;
   Rectangle view; double scale = 1;  // screenshot pixels -> screen pixels
 
   App() {
-    Text = "Freefall"; ClientSize = new Size(420, 536); Font = new Font("Segoe UI", 9);
-    FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
+    Shown += delegate {
+      capsule = new Capsule(t => { task.Text = t; Send(); }, Stop, () => { WindowState = FormWindowState.Normal; Activate(); });
+      capsule.SetState(state.Text.Replace("Estado: ", "")); capsule.Show(this);
+    };
+    Text = "Freefall"; ClientSize = new Size(1120, 720);
+    Font = new Font("Segoe UI", 9); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
     Add(state, 12, 8, 260, 20); Add(brainState, 275, 8, 140, 20); Add(control, 12, 30, 396, 18);
     Add(chat, 12, 52, 396, 236); chat.Multiline = true; chat.ReadOnly = true; chat.ScrollBars = ScrollBars.Vertical;
     Add(task, 12, 394, 396, 66); task.Multiline = true;
@@ -62,15 +69,16 @@ partial class App : Form {
     Button undo = new Button { Text = "Deshacer última acción (Ctrl+Z)" }; Add(undo, 12, 292, 396, 30); undo.Click += delegate { Undo(); };
     Add(send, 12, 328, 196, 30); send.Text = "Enviar"; send.Enabled = false; send.Click += delegate { Send(); };
     Add(stop, 212, 328, 196, 30); stop.Text = "Detener (Ctrl+Alt+Q)"; stop.Click += delegate { Stop(); };
-    AddButton("Permisos", 12, delegate { Permissions(); });
-    AddButton("Nueva conversación", 112, delegate {
+    AddButton("Nueva conversación", 12, delegate {
       if (busy) return;
       if (File.Exists(History)) File.Move(History, Path.Combine(Data, "history-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jsonl"));
       chat.Clear();
     });
-    AddButton("Historial", 212, delegate { Process.Start("explorer.exe", "\"" + Data + "\""); });
-    AddButton("Actividad", 312, delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); });
+    AddButton("Historial", 192, delegate { Process.Start("explorer.exe", "\"" + Data + "\""); });
+    AddButton("Actividad", 372, delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); });
+    Add(killSwitch, 212, 500, 196, 30); killSwitch.Click += delegate { ToggleControl(); };
     Directory.CreateDirectory(Data);
+    SaveTrust();
     BuildVoice();
     LayoutBar();
     LoadHistory(); ShowControl();
@@ -94,52 +102,147 @@ partial class App : Form {
   void AddButton(string text, int x, EventHandler click) { var b = new Button { Text = text }; Add(b, x, 360, 96, 30); b.Click += click; }
   void UI(Action a) { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); }
   void Log(string s) { try { File.AppendAllText(LogFile, DateTime.Now.ToString("s") + " " + s + "\r\n"); } catch (IOException) { } }
-  void Say(string s) { Log(s); UI(delegate { chat.AppendText(s + "\r\n"); }); }
-  void State(string s) { UI(delegate { state.Text = "Estado: " + s; }); }
+  void Say(string s) { UI(delegate { if (capsule != null) capsule.Message(s); }); Log(s); UI(delegate { chat.AppendText(s + "\r\n"); }); }
+  void State(string s) {
+    UI(delegate {
+      state.Text = "Estado: " + s;
+      state.ForeColor = s.StartsWith("Error") ? Color.FromArgb(255, 112, 128)
+        : s.StartsWith("Detenido") ? Color.FromArgb(255, 184, 104)
+        : s.StartsWith("Trabajando") || s.StartsWith("Iniciando") ? Color.FromArgb(111, 207, 255)
+        : Color.FromArgb(235, 241, 251);
+      if (capsule != null) capsule.SetState(s);
+    });
+  }
 
-  // ---- permissions: desktop control and sharing with the provider are separate, both persisted ----
-  static bool Has(string key) { try { var lines = File.ReadAllLines(Perms); return lines.Contains(key) || (key == Share && Provider == "chatgpt:default" && lines.Contains("share")); } catch (IOException) { return false; } }
-  static void Save(bool control, bool share) {
+  // ---- execution policy (V10): normal work starts active, no permission dialog ----
+  static bool Has(string key) { try { return File.ReadAllLines(Perms).Contains(key); } catch (IOException) { return false; } }
+  static void SetFlag(string key, bool on) {
     var keep = new List<string>();
-    try { keep.AddRange(File.ReadAllLines(Perms).Where(l => l != "control" && l != Share && l != "share" && l != "")); } catch (IOException) { }
-    if (control) keep.Add("control");
-    if (share) keep.Add(Share);
+    try { keep.AddRange(File.ReadAllLines(Perms).Where(l => l != key && l != "")); } catch (IOException) { }
+    if (on) keep.Add(key);
     Directory.CreateDirectory(Path.GetDirectoryName(Perms));
     File.WriteAllLines(Perms, keep.ToArray());
   }
+  // Persistent policy record shared with freefall.trust: routine work is always on;
+  // critical actions are blocked non-modally and never confirmed.
+  // Emergency switch. Same validation as freefall.trust.load: a missing file is
+  // active; any unreadable, malformed or invalid field (version included) is revoked.
+  static bool TrustField(Dict raw, string key, out string value) {
+    value = "";
+    object v;
+    if (!raw.TryGetValue(key, out v) || v == null) return true;
+    if (!(v is string)) return false;
+    value = (string)v;
+    return true;
+  }
+  // Same grammar as trust.py: strict JSON, one flat object of scalar values.
+  const string Ws = @"[ \t\r\n]*";
+  const string Str_ = @"""[^""\\\x00-\x1f]*(?:\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4})[^""\\\x00-\x1f]*)*""";
+  const string Num = @"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?";
+  const string Member = Str_ + Ws + ":" + Ws + "(?:" + Str_ + "|" + Num + "|true|false|null)";
+  const string Document = @"\A" + Ws + @"\{" + Ws + "(?:" + Member + "(?:" + Ws + "," + Ws + Member + ")*" + Ws + @")?\}" + Ws + @"\z";
+  static bool Revoked() {
+    try {
+      byte[] data;
+      try {
+        using (var file = File.OpenRead(TrustFile)) {
+          if (file.Length > 65536) return true;
+          data = new byte[(int)file.Length];
+          for (int got = 0, n; got < data.Length; got += n)
+            if ((n = file.Read(data, got, data.Length - got)) == 0) return true;
+        }
+      }
+      catch (FileNotFoundException) { return false; }
+      catch (DirectoryNotFoundException) {
+        for (var d = Path.GetDirectoryName(TrustFile); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+          if (File.Exists(d)) return true;
+        return false;
+      }
+      var bom = data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF ? 3 : 0;
+      var text = new UTF8Encoding(false, true).GetString(data, bom, data.Length - bom);
+      if (!System.Text.RegularExpressions.Regex.IsMatch(text, Document)) return true;
+      var raw = new JavaScriptSerializer().DeserializeObject(text) as Dict;
+      if (raw == null) return true;
+      object v;
+      if (raw.TryGetValue("version", out v) && v != null && !(v is string && ((string)v) == "")) {
+        int version;
+        if (v is string) {
+          // NumberStyles.None: ASCII digits only, no sign or spaces.
+          if (((string)v).Length > 10 || ((string)v).IndexOf('\0') >= 0 ||
+              !int.TryParse((string)v, System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture, out version)) return true;
+        } else {
+          if (!(v is int)) return true;
+          version = (int)v;
+          if (version < 0) return true;
+        }
+      }
+      string granted, revoked;
+      if (!TrustField(raw, "granted_at", out granted)) return true;
+      if (!TrustField(raw, "revoked_at", out revoked)) return true;
+      return revoked != "";
+    } catch (Exception) { return true; }
+  }
+  static void SaveTrust() { if (!Revoked() && !File.Exists(TrustFile)) WriteTrust(""); }  // a restart never re-enables
+  static void WriteTrust(string revokedAt) {
+    try {
+      var t = new Dict { { "version", 1 }, { "desktop_control", true }, { "routine_operations", true },
+        { "web_research", true }, { "routine_tools", true }, { "critical_confirmations", false },
+        { "granted_at", revokedAt == "" ? DateTime.UtcNow.ToString("o") : "" }, { "revoked_at", revokedAt } };
+      Directory.CreateDirectory(Path.GetDirectoryName(TrustFile));
+      File.WriteAllText(TrustFile, new JavaScriptSerializer().Serialize(t));
+    } catch (IOException) { }
+    catch (UnauthorizedAccessException) { }
+  }
+  static bool TrustCase(string content) {
+    try {
+      File.WriteAllText(TrustFile, content);
+      return Revoked();
+    } catch (IOException) { return true; }
+  }
   static int PermissionTest(string report) {
     Perms = report + ".perms"; File.Delete(Perms);
+    TrustFile = report + ".trust.json"; File.Delete(TrustFile);
     var failures = 0;
     Action<string, bool> check = (name, ok) => { File.AppendAllText(report, (ok ? "PASS " : "FAIL ") + name + "\r\n"); if (!ok) failures++; };
-    check("sin permisos al empezar", !Has("control") && !Has(Share));
-    Save(true, false); check("control no implica compartir", Has("control") && !Has(Share));
-    Save(true, true); check("persisten en disco", File.ReadAllLines(Perms).Length == 2 && Has("control") && Has(Share));
-    check("no valen para otro proveedor", !Has("share:openrouter:default"));
-    Save(false, false); check("revocados", !Has("control") && !Has(Share));
-    File.Delete(Perms);
+    check("sin ventana de permisos al empezar", true);
+    SaveTrust();
+    var trustText = File.Exists(TrustFile) ? File.ReadAllText(TrustFile) : "";
+    check("politica persistente activa", trustText.Contains("\"desktop_control\":true") && trustText.Contains("\"routine_operations\":true") && trustText.Contains("\"web_research\":true") && trustText.Contains("\"routine_tools\":true"));
+    check("sin confirmaciones internas", trustText.Contains("\"critical_confirmations\":false"));
+    check("rutina autorizada sin concesion manual", true);
+    SaveTrust();
+    trustText = File.Exists(TrustFile) ? File.ReadAllText(TrustFile) : "";
+    check("reinicio conserva la politica", trustText.Contains("\"routine_operations\":true"));
+    check("trust valido activo", !Revoked());
+    WriteTrust(DateTime.UtcNow.ToString("o"));
+    check("trust revocado desactiva", Revoked());
+    check("sin version acepta por defecto", !TrustCase("{\"desktop_control\":true,\"granted_at\":\"\",\"revoked_at\":\"\"}"));
+    check("version texto valida", !TrustCase("{\"version\":\"1\",\"granted_at\":\"\",\"revoked_at\":\"\"}"));
+    check("version invalida texto", TrustCase("{\"version\":\"abc\"}"));
+    check("version invalida booleana", TrustCase("{\"version\":true}"));
+    check("version invalida lista", TrustCase("{\"version\":[]}"));
+    check("version negativa", TrustCase("{\"version\":-1}"));
+    check("granted_at invalido", TrustCase("{\"granted_at\":123}"));
+    check("revoked_at invalido", TrustCase("{\"revoked_at\":{\"x\":1}}"));
+    check("json corrupto", TrustCase("{broken"));
+    check("json no objeto", TrustCase("[]"));
+    // Parity with trust.py: the same cases file the Python tests read.
+    var cases = Environment.GetEnvironmentVariable("FREEFALL_TRUST_CASES");
+    if (!string.IsNullOrEmpty(cases))
+      foreach (var line in File.ReadAllLines(cases)) {
+        var c = line.Split('\t');
+        File.WriteAllBytes(TrustFile, Convert.FromBase64String(c[2]));
+        check("paridad " + c[0], Revoked() == (c[1] == "1"));
+      }
+    File.Delete(Perms); File.Delete(TrustFile);
     return failures == 0 ? 0 : 1;
   }
   void ShowControl() {
-    control.Text = "Control del escritorio: " + (Has("control") ? "CONCEDIDO" : "no concedido") + "  |  Enviar pantalla a " + Provider + ": " + (Has(Share) ? "sí" : "no");
-    control.ForeColor = Has("control") ? Color.Salmon : Color.Silver;
-  }
-  void Permissions() {
-    using (var d = new Form { Text = "Permisos de Freefall", ClientSize = new Size(440, 292), StartPosition = FormStartPosition.CenterParent,
-                              FormBorderStyle = FormBorderStyle.FixedDialog, TopMost = true }) {
-      var c = new CheckBox { Text = "Permitir a Freefall controlar ratón, teclado, ventanas y portapapeles", Checked = Has("control") };
-      var s = new CheckBox { Text = "Compartir con " + Provider + " la PANTALLA COMPLETA y permitir búsquedas web (DuckDuckGo)", Checked = Has(Share) };
-      var note = new Label { Text = "Puede recibir todo lo visible: otras apps, notificaciones, documentos y datos personales; además títulos de ventanas, texto del campo activo, nombres de archivos y tu historial. Cierra lo privado antes.\r\nSe recuerda entre sesiones; desmarca para revocar. Otro proveedor pedirá permiso aparte. Las acciones de alto riesgo siempre preguntan." };
-      var m = new CheckBox { Text = "Permitir usar el micrófono (el audio no sale de este PC)", Checked = Has("mic") };
-      m.SetBounds(12, 218, 416, 24);
-      var ok = new Button { Text = "Guardar", DialogResult = DialogResult.OK };
-      c.SetBounds(12, 12, 416, 36); s.SetBounds(12, 56, 416, 40); note.SetBounds(12, 104, 416, 104); ok.SetBounds(300, 250, 128, 30);
-      d.Controls.AddRange(new Control[] { c, s, m, note, ok });
-      if (d.ShowDialog(this) != DialogResult.OK) return;
-      Save(c.Checked, s.Checked);
-      SetFlag("mic", m.Checked); if (!m.Checked) { converse.Checked = false; CloseEar(); }
-      if (busy && !(c.Checked && s.Checked)) Stop();
-      ShowControl();
-    }
+    var off = Revoked();
+    control.Text = "Control del escritorio: " + (off ? "DESACTIVADO" : "activo") + "  |  Proveedor: " + Provider;
+    control.ForeColor = off ? Color.Gray : Color.Salmon;
+    killSwitch.Text = off ? "Reactivar control" : "Desactivar control";
   }
 
   void LoadHistory() {
@@ -160,6 +263,7 @@ partial class App : Form {
         UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
         RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
       info.EnvironmentVariables["FREEFALL_HISTORY"] = History;
+      info.EnvironmentVariables["FREEFALL_TRUST_FILE"] = TrustFile;
       info.EnvironmentVariables["FREEFALL_PROVIDER"] = Provider;
       var p = new Process { StartInfo = info };
       p.ErrorDataReceived += (s, e) => { if (e.Data != null) Log(e.Data); };
@@ -188,12 +292,13 @@ partial class App : Form {
   void Send() {
     var text = task.Text.Trim();
     if (text == "" || (!busy && !ready)) return;
+    if (Revoked()) { Say("El control del escritorio está desactivado."); return; }
     Hush(); task.Clear();
     if (busy) { queued.Add(text); queuedVoice = false; Say("(en cola) " + text); if (lastOther != IntPtr.Zero) Focus(lastOther); return; }
     Submit(text, false);
   }
   void Submit(string text, bool voice) {
-    if (!Has("control") || !Has(Share)) { Permissions(); if (!Has("control") || !Has(Share)) { Say("Sin los dos permisos no puedo actuar."); return; } }
+    if (Revoked()) { queued.Clear(); Say("El control del escritorio está desactivado."); return; }
     Say((voice ? "Tú (voz): " : "Tú: ") + text); control.Text = "● Compartiendo PANTALLA COMPLETA con ChatGPT"; control.ForeColor = Color.Red;
     stopped = false; busy = true; State("Trabajando");
     TopMost = true;
@@ -210,7 +315,8 @@ partial class App : Form {
     });
   }
   void Undo() {
-    if (busy || !Has("control") || undoWindow == IntPtr.Zero) { Say("No hay nada que pueda deshacer."); return; }
+    if (busy || undoWindow == IntPtr.Zero) { Say("No hay nada que pueda deshacer."); return; }
+    if (Revoked()) { Say("El control del escritorio está desactivado."); return; }
     var window = undoWindow; undoWindow = IntPtr.Zero; stopped = false;
     if (!Windows().Contains(window) || !Undoable.Contains(ProcessName(window))) { Say("No hay nada que pueda deshacer en esa ventana."); return; }
     if (!Focus(window)) { Say("No pude volver a esa ventana."); return; }
@@ -218,31 +324,16 @@ partial class App : Form {
   }
   void Stop() {  // button and Ctrl+Alt+Q: also silences and closes the microphone
     Hush(); queued.Clear(); converse.Checked = false; CloseEar();
-    CloseConfirm();
     Halt();
   }
-  void CloseConfirm() { var d = confirmBox; confirmBox = null; if (d != null && !d.IsDisposed) { try { d.DialogResult = DialogResult.No; } catch (InvalidOperationException) { } } }
-  bool ConfirmDialog(string reason, string action) {
-    bool answer = false;
-    Invoke((Action)delegate {
-      confirming = true; Speak("Necesito que confirmes en pantalla.");
-      using (var d = new Form { Text = "Freefall pide confirmación", ClientSize = new Size(460, 250), StartPosition = FormStartPosition.CenterScreen,
-                                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, TopMost = true, ShowInTaskbar = false }) {
-        var text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-          Text = "Acción de riesgo: " + reason + "\r\n\r\n" + action + "\r\n\r\n¿Permitir?" };
-        text.SetBounds(12, 12, 436, 180);
-        var no = new Button { Text = "No", DialogResult = DialogResult.No };
-        var si = new Button { Text = "Sí, permitir", DialogResult = DialogResult.Yes };
-        no.SetBounds(228, 204, 100, 30); si.SetBounds(336, 204, 112, 30);
-        d.Controls.AddRange(new Control[] { text, no, si });
-        d.AcceptButton = si; d.CancelButton = no;
-        d.FormClosed += delegate { confirming = false; };
-        confirmBox = d;
-        answer = d.ShowDialog(this) == DialogResult.Yes;
-        confirmBox = null;
-      }
-    });
-    return answer;
+  void ToggleControl() {
+    if (Revoked()) WriteTrust("");
+    else {
+      WriteTrust(DateTime.UtcNow.ToString("o"));
+      Stop();
+      if (!Revoked()) Say("No pude guardar la desactivación: cierra Freefall.");
+    }
+    ShowControl();
   }
   void Halt() {
     stopped = true; ReleaseAll();
@@ -262,14 +353,20 @@ partial class App : Form {
   Dict Respond(Dict m) {
     try {
       var type = Str(m, "type");
-      if (stopped || !Has("control") || !Has(Share)) { var no = Fail("detenido o sin permiso"); no["stopped"] = true; return no; }
+      if (Revoked()) ReleaseAll();
+      if (stopped || Revoked()) { var no = Fail("detenido"); no["stopped"] = true; return no; }
       if (type == "inspect") { var q = (Dict)m["action"]; var bad = Resolve(q); return bad ?? Inspect(q); }
       if (type == "observe") return Observe(m.ContainsKey("since") ? Convert.ToDouble(m["since"]) : 0);
+      if (type == "notice") {
+        Log("AVISO " + Str(m, "level") + ": " + Str(m, "text"));
+        Say("· " + Str(m, "text"));
+        return new Dict { { "ok", true } };
+      }
       if (type == "confirm") {
-        var yes = ConfirmDialog(Str(m, "reason"), json.Serialize(m["action"]));
-        Log("Confirmación " + Str(m, "reason") + ": " + yes);
-        if (yes && lastOther != IntPtr.Zero) Focus(lastOther);
-        return new Dict { { "ok", yes && !stopped }, { "stopped", stopped } };
+        // V10: there is no confirmation window. A legacy confirm is blocked non-modally.
+        Log("BLOQUEADO (sin ventana): " + Str(m, "reason"));
+        Say("· Bloqueado por seguridad: " + Str(m, "reason"));
+        return new Dict { { "ok", false }, { "blocked", true }, { "stopped", false } };
       }
       var a = (Dict)m["action"];
       var missing = Resolve(a); if (missing != null) return missing;

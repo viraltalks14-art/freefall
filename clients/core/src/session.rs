@@ -1,9 +1,9 @@
 //! One client session with the brain: send frames and element tables, run the
-//! brain's commands through the mode gate, answer confirmations and queries.
+//! brain's commands through the mode gate and answer queries. V10.1 has no confirmation routes.
 //!
 //! Defaults are the safe ones: dry-run mode (plan, post nothing), full-screen
-//! capture unless the user picks Private mode, confirmations denied by a
-//! client without UI, Esc twice stops everything.
+//! capture unless the user picks Private mode, critical actions blocked by the
+//! same policy as Brain, Esc twice stops everything.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
 
@@ -29,7 +29,6 @@ pub struct ClientConfig {
     pub mode: Mode,
     pub scope: CaptureScope,
     pub drive_consent: bool,
-    pub confirm: ConfirmPolicy,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
@@ -49,7 +48,6 @@ impl ClientConfig {
             mode: Mode::DryRun,
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
-            confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             hide_password_managers: true,
@@ -520,19 +518,6 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
-            }
-            BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                // The summary is the line asked about: a typed value prints as its length.
-                self.log
-                    .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).

@@ -217,6 +217,7 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
+    /// Legacy/demo compatibility. Production sessions no longer emit approval requests.
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
         set(state: .waiting, text: "Waiting for you")

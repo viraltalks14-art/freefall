@@ -134,18 +134,6 @@ import Testing
             ("withdrawn (stale target, repeat guard)", { s, _ in
                 s.handle(Self.safety(EventType.safetyFinished, ["cmd_id": "c1", "withdrawn": true]))
             }),
-            ("confirmation declined", { s, m in
-                s.handle(Envelope(type: EventType.confirmRequest, ts: 0,
-                                  data: ["confirm_id": "k1", "cmd_id": "c1", "summary": "click 900 500", "countdown_s": 10]))
-                #expect(m.confirm != nil)
-                m.answerConfirm(false)
-            }),
-            ("confirmation timed out", { s, m in
-                s.handle(Envelope(type: EventType.confirmRequest, ts: 0,
-                                  data: ["confirm_id": "k1", "cmd_id": "c1", "summary": "click 900 500", "countdown_s": 1]))
-                m.advance(pointer: .zero, now: BuddyModel.now + 30)
-                #expect(m.confirm == nil)
-            }),
             ("Esc twice", { s, _ in s.userInput(.killAll) }),
         ]
         for (name, end) in cases {

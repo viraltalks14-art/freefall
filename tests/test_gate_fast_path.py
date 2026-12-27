@@ -12,6 +12,7 @@ OS input.
 import asyncio
 import json
 
+from test_server import is_block
 import pytest
 
 from freefall.commands import parse_line
@@ -100,7 +101,7 @@ def test_anything_else_still_asks_the_decider(element):
         if out is None:
             continue
         v, calls = out
-        # The decider scores it, or it always asks (credentials, signature,
+        # The decider scores it, or it blocked by policy (credentials, signature,
         # payment: test_gate_always_ask.py) without a score.
         assert not v.fast and (calls == 1 or (v.force and v.action == "confirm")), (element, line)
 
@@ -454,8 +455,8 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
                         if result["ok"]:
                             ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[result])
-                elif kind == "confirm.request":
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif is_block(kind, data):
+                    pass
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     break
     risk = [c["text"].split("\n")[0] for c in decider.calls if "risk" in c["questions"]]

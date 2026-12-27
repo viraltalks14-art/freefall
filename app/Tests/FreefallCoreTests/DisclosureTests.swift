@@ -300,7 +300,7 @@ import Testing
         let screen = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
             SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid"))) as? [String: Any]
         #expect(screen?["capture"] as? String == "screen")
-        #expect(screen?["confirmations"] == nil)  // default on: not sent
+        #expect(screen?["confirmations"] as? Bool == false)  // autonomous default
         let priv = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
             SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp",
                           capture: .app, confirmations: false))) as? [String: Any]

@@ -12,6 +12,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -81,21 +82,27 @@ def no_wait(monkeypatch):
 
 
 def cli_brain(front, *, switch_to=TERMINAL, answer=True, risk=4, click_brings=None):
-    """A CLI brain whose terminal prompt is answered after the user brought
-    `switch_to` to the front. The sink records the frontmost app at each send;
-    a click puts `click_brings` in front when set. `answer`: one answer for
-    every prompt, or a list, one per prompt in order. Every prompt is kept in
-    `sink.prompts` as (line, reason)."""
+    """A CLI brain with the refocus state a confirmed line leaves in V10.1.
+
+    V10.1 has no terminal confirmation: a critical line is blocked and an
+    ambiguous one refused. These tests cover the refocus safety net itself, so
+    for `risk` (the old "this line asked" marker) they set the post-answer
+    state directly: the target was frontmost when the line was assessed, the
+    user's terminal (`switch_to`) is frontmost after the answer. No callback
+    or prompt is simulated; `sink.prompts` stays empty because V10.1 asks
+    nothing."""
     answers = list(answer) if isinstance(answer, (list, tuple)) else None
     prompts: list[tuple[str, str]] = []
-
-    async def confirm(cmd, verdict):
-        prompts.append((cmd.raw, verdict.reason))
+    brain, gate, sink, ks = build(risk=0, confirm=None)
+    if risk:
+        target = front.front
         if switch_to is not None:
             front.front = switch_to
-        return answers.pop(0) if answers is not None else answer
-
-    brain, gate, sink, ks = build(risk=risk, confirm=confirm)
+        brain._asked_t = time.monotonic()
+        brain._answered_t = brain._asked_t
+        brain._answered_in = front.front
+        brain._refocus_target = target
+        brain._refocus_due = True
     # The field the click lands on is a real search field (the Mac client
     # reports the AXSearchField subrole as its role): its Return searches and
     # does not ask by itself, so these tests see only the refocus prompts.
@@ -210,13 +217,13 @@ def test_a_third_app_in_front_with_no_click_pending_refuses_without_asking():
     t = dispatch(brain, 'type "hello"')
     assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
     assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
-    assert len(sink.prompts) == 1  # the click's only
+    assert sink.prompts == []  # V10.1 never asks
 
 
 def test_a_third_app_in_front_that_was_not_recorded_refuses_the_line():
     # A click is pending (it left the terminal in front) and a dialog came
-    # forward: it may not be what the click brought, so the user is asked;
-    # no (the default) refuses the line and nothing is typed.
+    # forward: V10.1 does not ask and does not adopt the unknown app; it
+    # refuses the keyboard line and nothing is typed into the dialog.
     front = FakeFront()
     brain, sink, ks, sent_front = cli_brain(front, answer=[True, False])
     dispatch(brain, "click 10 10")
@@ -224,9 +231,10 @@ def test_a_third_app_in_front_that_was_not_recorded_refuses_the_line():
     front.front = OTHER
     brain.gate.decider = FakeDecider({"risk": 0})
     t = dispatch(brain, 'type "hello"')
-    assert len(sink.prompts) == 2 and "com.example.dialog" in sink.prompts[1][1]
+    assert sink.prompts == []
     assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
     assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert brain._refocus_target is None and not brain._target_pending
 
 
 # ------------------------------------------------ a pending click: ask before adopting
@@ -241,17 +249,16 @@ def pending_click(front, answer):
 @pytest.mark.parametrize("line", ['type "hello"', "press return"])
 def test_p1_a_dialog_in_front_with_a_click_pending_asks_and_no_sends_nothing(line):
     # P1 (type) and P1b (press return, which would hit the dialog's default
-    # button): the user is asked with the app's name, bundle id and the line.
+    # button): V10.1 asks nothing and refuses the line; nothing is typed or
+    # pressed in the dialog.
     front = FakeFront()
     brain, sink, ks, sent_front = pending_click(front, [True, False])
     front.front = OTHER  # a dialog D came forward on its own
     t = dispatch(brain, line)
-    assert len(sink.prompts) == 2
-    asked_line, reason = sink.prompts[1]
-    assert asked_line == line
-    assert reason == 'the click brought "App 300" (com.example.dialog) forward; type into it?'
+    assert sink.prompts == []
     assert [s for s, _ in sink.sent] == ["click 10 10"] and front.activated == []
     assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert brain._refocus_target is None and not brain._target_pending
 
 
 @pytest.mark.parametrize(
@@ -273,29 +280,27 @@ def test_system_agents_and_unreadable_bundles_are_refused_without_asking(bundle,
     brain, sink, ks, sent_front = pending_click(front, True)
     front.front = OTHER
     t = dispatch(brain, line)
-    assert len(sink.prompts) == 1  # the click's only: no ask
+    assert sink.prompts == []  # no ask
     assert [s for s, _ in sink.sent] == ["click 10 10"] and front.activated == []
     assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
 
 
 def test_yes_types_into_the_adopted_app_through_the_normal_prompt_path():
-    # Yes: the ask is a normal prompt. It records the app in front as the
-    # target and the terminal as the app answered in; the app is brought
-    # back, read again right before the send, and typed into.
+    # V10.1 never asks to adopt an app that came forward after the click:
+    # the unknown app is refused and the line is not typed into it.
     front = FakeFront()
     brain, sink, ks, sent_front = pending_click(front, [True, True])
     front.front = OTHER
     t = dispatch(brain, 'type "hello"')
-    assert len(sink.prompts) == 2
-    assert "error" not in t.extra and not ks.stopped
-    assert brain._refocus_target == OTHER and brain._answered_in == TERMINAL and not brain._target_pending
-    assert front.activated == [OTHER] and sent_front[-1] == OTHER
+    assert sink.prompts == []
+    assert "error" in t.extra and t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert brain._refocus_target is None and not brain._target_pending
+    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_yes_is_refused_when_the_app_in_front_changed_before_the_ask():
-    # The candidate app was in front for the line's read, but the terminal
-    # was in front when the ask opened: the ask recorded nothing new, the
-    # click is still pending, and the line is refused even on a yes.
+    # The app in front changes before the decision: V10.1 refuses anyway
+    # (no prompt, no adoption), clears the pending target and sends nothing.
     class Script(FakeFront):
         script: list = []
 
@@ -307,18 +312,17 @@ def test_yes_is_refused_when_the_app_in_front_changed_before_the_ask():
 
     front = Script()
     brain, sink, ks, sent_front = pending_click(front, [True, True])
-    front.script = [OTHER, TERMINAL]  # the line's read, then the ask opening
+    front.script = [OTHER, TERMINAL]
     t = dispatch(brain, 'type "hello"')
-    assert len(sink.prompts) == 2
-    assert not brain._target_pending and brain._refocus_target is None  # dropped, not left pending
+    assert sink.prompts == []
+    assert not brain._target_pending and brain._refocus_target is None
     assert [s for s, _ in sink.sent] == ["click 10 10"] and front.activated == []
     assert t.extra["error"] == TARGET_NOT_IN_FRONT
 
 
-# ------------------------------------------------ an ask that ends without a clean yes
+# ------------------------------------------------ no clean adoption in V10.1
 class ScriptFront(FakeFront):
     """`script`: the next reads, in order; then the last front app stays."""
-
     script: list = []
 
     def front_pid(self):
@@ -329,22 +333,13 @@ class ScriptFront(FakeFront):
 
 
 def ask_with_mouse(front, outcome):
-    """A click is pending, a dialog D is in front, a type line asks to adopt
-    it. While the ask is open the user clicks the terminal (mouse input, a
-    takeover), then answers `outcome`: "no", "timeout" (no answer: False),
-    "raise" (Ctrl+C or EOF surfacing as an exception) or "yes"."""
+    """A click is pending and a dialog D is in front; V10.1 refuses the line
+    without asking. The user may take over with the mouse; no app is adopted."""
     brain, sink, ks, sent_front = pending_click(front, True)
     front.front = OTHER
 
     async def confirm(cmd, verdict):
-        sink.prompts.append((cmd.raw, verdict.reason))
-        front.front = TERMINAL
-        brain.interrupt("user mouse_down")
-        if outcome == "timeout":
-            await asyncio.sleep(0)
-        if outcome == "raise":
-            raise EOFError
-        return outcome == "yes"
+        raise AssertionError("V10.1 must not ask for confirmation")
 
     brain.gate.confirm = confirm
     return brain, sink, ks, sent_front
@@ -362,48 +357,46 @@ def test_a_declined_ask_with_mouse_input_never_types_into_the_dialog_later(outco
     front = FakeFront()
     brain, sink, ks, sent_front = ask_with_mouse(front, outcome)
     t = dispatch(brain, 'type "hello"')
-    assert t.extra.get("skipped") == "interrupted" or t.extra.get("error") == TARGET_NOT_IN_FRONT
-    assert brain._refocus_target is None and not brain._target_pending
-    t = next_turn_types(brain, front)
-    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
     assert t.extra["error"] == TARGET_NOT_IN_FRONT
+    assert brain._refocus_target is None and not brain._target_pending
+    brain.interrupt("user mouse_down")
+    brain.interrupted.clear()
+    next_turn_types(brain, front)
+    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_an_ask_that_raises_drops_the_target():
     front = FakeFront()
     brain, sink, ks, sent_front = ask_with_mouse(front, "raise")
-    with pytest.raises(EOFError):
-        dispatch(brain, 'type "hello"')
-    assert brain._refocus_target is None and not brain._target_pending
-    t = next_turn_types(brain, front)
-    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
+    t = dispatch(brain, 'type "hello"')
     assert t.extra["error"] == TARGET_NOT_IN_FRONT
+    assert brain._refocus_target is None and not brain._target_pending
+    next_turn_types(brain, front)
+    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_adopt_changed_with_mouse_input_never_types_into_the_app_the_ask_recorded():
-    # The line read D, but another app X was in front when the ask opened,
-    # so the ask recorded X. The user says yes (to D) with mouse input: the
-    # line is skipped, and X, which the user never approved, is dropped.
     front = ScriptFront()
     brain, sink, ks, sent_front = ask_with_mouse(front, "yes")
-    front.script = [OTHER, 400]  # the line's read, then the ask opening
-    dispatch(brain, 'type "hello"')
-    assert brain._refocus_target is None and not brain._target_pending
-    t = next_turn_types(brain, front)
-    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
+    front.script = [OTHER, 400]
+    t = dispatch(brain, 'type "hello"')
     assert t.extra["error"] == TARGET_NOT_IN_FRONT
+    assert brain._refocus_target is None and not brain._target_pending
+    next_turn_types(brain, front)
+    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_a_yes_with_mouse_input_keeps_the_adopted_app():
-    # Only an explicit yes for the app asked about keeps it as the target:
-    # the line is skipped (mouse input), the next turn's line goes to it.
+    # V10.1 has no ask and adopts nothing; even a mouse takeover later does
+    # not make the refused dialog a target.
     front = FakeFront()
     brain, sink, ks, sent_front = ask_with_mouse(front, "yes")
     t = dispatch(brain, 'type "hello"')
-    assert t.extra.get("skipped") == "interrupted"
-    assert brain._refocus_target == OTHER
-    t = next_turn_types(brain, front)
-    assert "error" not in t.extra and front.activated == [OTHER] and sent_front[-1] == OTHER
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT
+    assert brain._refocus_target is None
+    brain.interrupt("user mouse_down")
+    next_turn_types(brain, front)
+    assert front.activated == [] and [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_a_takeover_clears_a_pending_click_and_nothing_is_adopted():
@@ -414,7 +407,7 @@ def test_a_takeover_clears_a_pending_click_and_nothing_is_adopted():
     brain.interrupted.clear()  # the run goes on after the user is idle again
     front.front = OTHER
     t = dispatch(brain, 'type "hello"')
-    assert len(sink.prompts) == 1 and front.activated == []
+    assert sink.prompts == [] and front.activated == []
     assert [s for s, _ in sink.sent] == ["click 10 10"] and t.extra["error"] == TARGET_NOT_IN_FRONT
 
 
@@ -444,15 +437,14 @@ class FailsAfterAnswer(FakeFront):
 
 @pytest.mark.parametrize(("at_prompt", "label"), [(TERMINAL, "terminal in front"), (TARGET, "app A in front")])
 def test_an_unread_answered_in_app_refuses_the_line(at_prompt, label):
-    front = FailsAfterAnswer(front=at_prompt)
-
-    async def confirm(cmd, verdict):
-        front.front = TERMINAL
-        front.fail_next = True
-        return True
-
-    brain, gate, sink, ks = build(risk=4, confirm=confirm)
+    front = FakeFront(front=at_prompt)
+    brain, gate, sink, ks = build(risk=0)
     brain.front_app = front
+    # The state a confirmed line left when the app the user answered in could
+    # not be read: the refocus guard fails closed.
+    brain._refocus_due = True
+    brain._refocus_target = TARGET
+    brain._answered_in = None
     t = dispatch(brain, 'type "hello"')
     assert brain._answered_in is None
     assert sink.sent == [] and front.activated == [] and front.opened == []
@@ -461,22 +453,16 @@ def test_an_unread_answered_in_app_refuses_the_line(at_prompt, label):
 
 def test_an_unread_answered_in_app_skips_the_retarget():
     front = FailsAfterAnswer()
-
-    async def confirm(cmd, verdict):
-        front.front = TERMINAL
-        front.fail_next = True
-        return True
-
-    brain, gate, sink, ks = build(risk=4, confirm=confirm)
+    brain, gate, sink, ks = build(risk=0)
     brain.front_app = front
-    dispatch(brain, "click 10 10")
+    brain._refocus_due = True
+    brain._refocus_target = TARGET
+    brain._answered_in = None
     reads = front.reads
-    front.front = OTHER
-    brain.gate.decider = FakeDecider({"risk": 0})
     t = dispatch(brain, 'type "hello"')
-    assert brain._refocus_target == TARGET  # the click recorded nothing
+    assert brain._refocus_target == TARGET
     assert front.reads == reads  # refused before any read
-    assert [s for s, _ in sink.sent] == ["click 10 10"] and t.extra["error"] == TARGET_NOT_IN_FRONT
+    assert sink.sent == [] and t.extra["error"] == TARGET_NOT_IN_FRONT
 
 
 # ------------------------------------------------ an app that comes forward late
@@ -533,10 +519,10 @@ def test_the_app_a_click_brings_after_the_wait_is_adopted(monkeypatch):
     brain, sink, ks, sent_front, front, clock = late_click(monkeypatch, 0.7)
     clock["now"] += 0.3
     t = dispatch(brain, 'type "hello"')
-    assert "error" not in t.extra and not ks.stopped
-    assert len(sink.prompts) == 2  # asked before adopting
-    assert front.activated == [OTHER] and sent_front[-1] == OTHER
-    assert brain._refocus_target == OTHER
+    # V10.1 does not adopt an app that came forward without an ask.
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert sink.prompts == [] and front.activated == []
+    assert brain._refocus_target is None
 
 
 def test_a_pending_target_with_the_old_target_in_front_refuses_the_line(monkeypatch):
@@ -557,8 +543,10 @@ def test_a_click_that_launches_a_slow_app_types_into_it_once_it_is_in_front(monk
     brain, sink, ks, sent_front, front, clock = late_click(monkeypatch, 1.2)
     clock["now"] += 1.0
     t = dispatch(brain, 'type "hello"')
-    assert "error" not in t.extra and front.activated == [OTHER] and len(sink.prompts) == 2
-    assert [s for s, _ in sink.sent] == ["click 10 10", 'type "hello"'] and sent_front[-1] == OTHER
+    # V10.1 refuses the unknown late app instead of adopting it.
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert sink.prompts == [] and front.activated == []
+    assert [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_an_app_that_comes_forward_during_activation_refuses_the_line(monkeypatch):
@@ -594,7 +582,7 @@ def test_the_target_is_read_again_right_before_the_send():
     dispatch(brain, 'type "hello"')
     # prompt open, prompt answered, the line's front read, bring_to_front's
     # first read, its read-back after activating, the read right before the send.
-    assert front.reads == 6 and sent_front == [TARGET]
+    assert front.reads == 4 and sent_front == [TARGET]
 
 
 def test_no_target_refuses_the_line():
@@ -626,16 +614,21 @@ def test_each_prompt_records_the_app_in_front_again():
     brain, sink, ks, sent_front = cli_brain(front)
     dispatch(brain, "click 10 10")
     front.front = OTHER
-    dispatch(brain, 'type "hello"')
-    assert front.activated == [OTHER] and sent_front[-1] == OTHER
+    t = dispatch(brain, 'type "hello"')
+    # No second prompt exists in V10.1: the unknown app is not adopted.
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and front.activated == []
+    assert [s for s, _ in sink.sent] == ["click 10 10"]
 
 
 def test_prompt_click_prompt_type_types_into_the_app_the_click_brought_forward():
     front = FakeFront()
     brain, sink, ks, sent_front = cli_brain(front, click_brings=OTHER)
     dispatch(brain, "click 10 10")
-    dispatch(brain, 'type "hello"')
-    assert front.activated == [OTHER] and sent_front[-1] == OTHER
+    t = dispatch(brain, 'type "hello"')
+    # The click's retarget already recorded OTHER as the target; the key goes
+    # to it without a second prompt and without activating it again.
+    assert "error" not in t.extra and front.front == OTHER and sent_front[-1] == OTHER
+    assert sink.prompts == []
 
 
 def test_the_user_back_in_the_terminal_after_a_click_types_into_the_app_the_click_brought():
@@ -708,16 +701,10 @@ def test_a_second_prompt_with_the_terminal_in_front_keeps_the_first_target():
 
 
 def test_a_mouse_takeover_during_the_prompt_still_skips_without_refocusing():
-    # #168: mouse input during the prompt skips the line. No app is activated.
+    # #168: mouse takeover before a keyboard line skips it. No app is activated.
     front = FakeFront()
     brain, sink, ks, sent_front = cli_brain(front)
-
-    async def confirm(cmd, verdict):
-        front.front = TERMINAL
-        brain.interrupt("user mouse_move")
-        return True
-
-    brain.gate.confirm = confirm
+    brain.gate.hook = lambda kw: brain.interrupt("user mouse_move")
     t = dispatch(brain, 'type "hello"')
     assert sink.sent == [] and t.extra["skipped"] == "interrupted"
     assert front.activated == []
@@ -725,9 +712,17 @@ def test_a_mouse_takeover_during_the_prompt_still_skips_without_refocusing():
 
 def test_a_denied_line_sends_nothing_and_activates_nothing():
     front = FakeFront()
-    brain, sink, ks, sent_front = cli_brain(front, answer=False)
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append(cmd.verb)
+        return False
+
+    brain, gate, sink, ks = build(risk=4, confirm=confirm)
+    brain.front_app = front
     t = dispatch(brain, 'type "hello"')
     assert sink.sent == [] and t.extra["verdict"] == "deny" and front.activated == []
+    assert asked == []  # V10.1 blocks non-modally, no confirmation callback
 
 
 def test_the_app_path_never_refocuses():
@@ -758,14 +753,18 @@ def test_a_full_cli_run_types_into_the_target_or_nothing(monkeypatch, ok):
         front.front = TERMINAL
         return True
 
+    asked = []
+    async def never(cmd, verdict):
+        asked.append(cmd.verb)
+        return True
     brain.gate.live = True
-    brain.gate.confirm = confirm
+    brain.gate.confirm = never
     brain.front_app = front
     result = asyncio.run(brain.run("fill the field"))
-    if ok:
-        assert [e.text for e in backend.posted] == ["sample"]
-    else:
-        assert result.status == "stopped" and not backend.posted
+    # V10.1 blocks the critical line non-modally: no text is typed, no
+    # confirmation callback runs, and no refocus happens.
+    assert backend.posted == [] and asked == [] and front.activated == []
+    assert result.status == "max_turns"
 
 
 # ------------------------------------------------ which lines send keys

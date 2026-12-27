@@ -6,10 +6,11 @@ import math
 import os
 import uuid
 from contextlib import suppress
+from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import trust, draw, policy
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
@@ -137,15 +138,14 @@ class WireGate(SafetyGate):
         super().__init__(
             decider,
             live=live,
-            confirm=self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
             # risk_check = "off" only applies to dry runs. In background and
-            # drive mode, sends, deletes, purchases, payments and credentials
-            # are always risk-checked, whatever the config file says; they ask
-            # first unless the user turned confirmations off in the app.
+            # drive mode, critical and ambiguous actions are always checked and
+            # blocked by the central policy; routine noncritical actions do not
+            # pause for internal confirmation.
             mode=cfg.risk_check if not live else "mutating",
-            confirmations=getattr(session, "confirmations", True),
+            confirmations=getattr(session, "confirmations", False),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
         )
@@ -176,40 +176,52 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
-    asked_cmd = None  # the last command the user was asked about
+    # Brain still reads `asked_cmd` to decide whether a refused line may be
+    # retried. V10.1 never asks, so it stays None.
+    asked_cmd = None
 
-    async def ask(self, cmd, verdict):
-        s = self.s
-        self.asked_cmd = s.cmd_id
-        key = uuid.uuid4().hex
-        await s.label("Waiting for you")
-        # A floor on the target names what the line lands on: `press space
-        # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
-        target = (
-            verdict.reason.removeprefix("target is ")
-            if verdict.reason.startswith("target is ")
-            else (verdict.reason if verdict.reason.startswith("the focused element") else "")
-        )
-        what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        # Credentials, a signature, a payment or a second send: say which, it
-        # asks even with confirmations off.
-        if verdict.force and verdict.reason != target:
-            what += f" ({verdict.reason})"
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
-        await s.label("Working")
-        return approved is True
+    async def check(self, cmd, frame=None, context=""):
+        # Wire-level checks go through the central policy (no confirmation).
+        return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        """Apply the central policy, then log the outcome non-modally.
+
+        There is no confirmation callback and no confirm.request: the base
+        gate already turned a critical verdict into BLOCK and an ambiguous
+        one into UNCERTAIN. This only emits the notice and the safety event.
+        """
         s = self.s
+        v = await super().finalize(cmd, v)
+        if v.policy_block:
+            decision = policy.decide_verdict("deny", v.reason, v.risk, uncertain=v.uncertain)
+            desc, reason = describe_command(cmd), v.reason
+            core = reason.rsplit(" (bloqueado por seguridad)", 1)[0]
+            core = core.rsplit(" (no ejecutado: destino incierto)", 1)[0]
+            if core.startswith("target is "):
+                target = core[10:]
+                if " (" in target:
+                    name, extra = target.split(" (", 1)
+                    tail = f" ({extra}"
+                else:
+                    name, tail = target, ""
+                cut = desc.rfind(" (")
+                inner = desc[cut + 2:-1] if cut >= 0 and desc.endswith(")") else ""
+                if inner and name.startswith(inner):
+                    bracket = f"{desc[:cut]} ({name}){tail}"
+                elif inner:
+                    bracket = f"{desc}{tail}" if inner == name else f"{desc} ({name}){tail}"
+                else:
+                    bracket = f"{desc} ({name}){tail}"
+            else:
+                bracket = f"{desc} ({core})"
+            if cmd.verb == "release" and self.mouse_held():
+                bracket += " (held: mouse)"
+            text = f"{policy.notice_text(decision)} [{bracket}]"
+            with suppress(Exception):
+                await s.emit("say", text=text)
+            with suppress(Exception):
+                await s.label("Working")
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
@@ -217,7 +229,7 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -372,6 +384,8 @@ class WireSink(Executor):
             # A hold can arrive during the gate, confirmation or label. Even
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
+        if cmd.verb != "release" and not trust.is_active():
+            return ExecResult(cmd, error=trust.REVOKED_REASON)
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if reply is None:

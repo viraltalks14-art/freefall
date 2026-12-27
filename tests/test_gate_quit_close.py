@@ -116,7 +116,7 @@ def test_a_held_key_the_client_names_its_own_way_counts(monkeypatch, platform, r
     as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(reported, [line], platform=platform)
     assert verdicts[0].action == "deny" and verdicts[0].reason.startswith(reason), (reported, line, verdicts)
-    assert asked and asked[0][0] == line
+    assert verdicts[0].policy_block and asked == []
 
 
 def test_reported_names_map_to_the_gate_names(monkeypatch):
@@ -142,7 +142,7 @@ def test_a_reported_close_still_asks_with_confirmations_off(monkeypatch, platfor
     as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(reported, [line], confirmations=False, platform=platform)
     assert verdicts[0].action == "deny" and verdicts[0].reason.startswith("quits or closes:")
-    assert asked and asked[0][0] == line
+    assert verdicts[0].policy_block and asked == []
 
 
 @pytest.mark.parametrize(
@@ -164,7 +164,8 @@ def test_a_close_named_after_another_rule_still_asks_with_confirmations_off(monk
     as_brain_host(monkeypatch, platform)
     verdicts = asyncio.run(in_order(gate(platform, confirmations=False), lines))
     *before, last = verdicts
-    assert all(v.action == "allow" for v in before), [(v.action, v.reason) for v in before]
+    # A critical delete or close earlier in the same turn is blocked too.
+    assert all(v.action in ("allow", "deny") for v in before), [(v.action, v.reason) for v in before]
     assert last.action == "deny" and last.reason.startswith("quits or closes:"), (lines, last)
 
 

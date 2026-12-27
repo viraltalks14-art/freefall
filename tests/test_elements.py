@@ -8,6 +8,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 
+from test_server import blocked
 import pytest
 
 from freefall.brain.prompt import build_context, system_prompt
@@ -277,16 +278,9 @@ def test_element_command_cannot_bypass_confirmation(approved):
             await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["press #3"]))
-            q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
-            assert q["summary"] == 'press #3 (button "Send")'
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approved)
-            if approved:
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                assert c["line"] == "press #3" and c["element"] == dict(table="t1", n=3)
-                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
-                assert "ok" in (await work)[-1]
-            else:
-                assert "denied" in (await work)[-1]
+            q = await blocked(ws)
+            assert q["summary"] == 'press #3 (button "Send") (risk 1.00 >= 0.6)'
+            assert "denied" in (await work)[-1]
 
     asyncio.run(run())
 
@@ -307,9 +301,8 @@ CONFIRM = dict(
 
 async def _refused(ws, work, line):
     """The act asks before `line` reaches the client; refuse it."""
-    q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
+    q = await blocked(ws)
     assert line in q["summary"]
-    await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
     assert "denied" in (await work)[-1]
 
 

@@ -8,17 +8,16 @@ The user writes a numbered or bulleted list, in the app's input, over MCP
     keep going if one fails
 
 Freefall runs the tasks in order, one at a time. Each one is a task of its
-own: its own planner run, its own done check, and every confirmation rule
-exactly as for a single task (a fresh brain per task, so nothing one task
-was allowed counts for the next). What an earlier task sent does count: a
-later send asks first, as a second send in one task does (public #95). A
-stop (Esc twice), or a task stopped because the user declined a
-confirmation, stops the task running and every task after it, even with
-keep going. A task that fails or is refused as it starts is reported, and
-the next one starts only when the list says so ("keep going if one fails");
-otherwise the list stops there and the rest wait for the user. A task that
-ends on a question for the user also stops the list, unless the user typed
-a request while the list ran: that request is the answer, and runs next.
+own: its own planner run, its own done check, and the same central policy as
+a single task. Routine actions run automatically; critical actions are
+blocked without a prompt, and uncertain actions are not executed until the
+agent can identify a safe alternative. A stop (Esc twice) stops the task
+running and every task after it, even with keep going. A task that fails or
+is refused by policy is reported, and the next one starts only when the list
+says so ("keep going if one fails"); otherwise the list stops there and the
+rest wait. A task that needs missing information from the user also stops
+the list, unless the user typed a request while the list ran: that request
+is handled next.
 
 Splitting is deliberately strict: two or more list lines, and nothing else
 but the keep-going line and an optional heading that only says it is a list

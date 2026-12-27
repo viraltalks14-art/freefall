@@ -1,6 +1,5 @@
-"""computer.safety.started names where a line will act, so the overlay can fly
-there while the gate decides. Feedback only: a line the user declines still
-never reaches the client."""
+"""computer.safety.started previews the target; policy blocks never open a
+confirmation dialog or reach the client."""
 
 import asyncio
 import json
@@ -44,9 +43,7 @@ async def run_task(mode="dry-run", approve=True, stop_when=None):
                     for c in d["cmds"]:
                         await ack(ws, c)
                 elif e["type"] == "confirm.request":
-                    await send(ws, "confirm.reply", confirm_id=d["confirm_id"], approved=approve)
-                    if not approve and declined_at is None:
-                        declined_at = loop.time()
+                    raise AssertionError("V10 must block risky actions without emitting confirm.request")
                 elif (e["type"] == "task.updated" and d.get("state") in ("done", "stopped")) or (
                     stop_when and stop_when(e)
                 ):
@@ -87,10 +84,11 @@ def test_a_declined_line_shows_its_target_but_never_reaches_the_client(monkeypat
     # risky click, where dry-run would only record that it would ask.
     monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
     planner(monkeypatch, "click 4 6", 'done "ok"')
-    seen, acted = asyncio.run(run_task("background", approve=False))
+    seen, acted = asyncio.run(run_task("background"))
     kinds = [e["type"] for e in seen]
     assert seen[kinds.index("computer.safety.started")]["data"]["target"]["x"] == 4
-    assert "confirm.request" in kinds
+    assert "confirm.request" not in kinds
+    assert any(e["type"] == "say" and e["data"].get("text", "").startswith("Bloqueado") for e in seen)
     assert not any(
         c["line"] == "click 4 6" for e in seen if e["type"] == "computer.commands" for c in e["data"]["cmds"]
     )

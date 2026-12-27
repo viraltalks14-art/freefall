@@ -18,6 +18,7 @@ did for the delete that went through. No real model is called.
 import asyncio
 import json
 
+from test_server import is_block, summary
 import pytest
 
 from freefall.commands import parse_line
@@ -69,9 +70,8 @@ async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mod
                     for c in data["cmds"]:
                         ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
-                elif kind == "confirm.request":
-                    asked.append(data["summary"])
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif is_block(kind, data):
+                    asked.append(summary(data))
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked
 

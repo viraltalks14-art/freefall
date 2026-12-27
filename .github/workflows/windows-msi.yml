@@ -6,6 +6,9 @@ on:
       - "src/freefall/agent.py"
       - "src/freefall/web.py"
       - "src/freefall/risk.py"
+      - "src/freefall/actions.py"
+      - "src/freefall/policy.py"
+      - "src/freefall/trust.py"
       - "scripts/brain-lock-windows.txt"
       - ".github/workflows/windows-msi.yml"
   workflow_dispatch:
@@ -85,6 +88,7 @@ jobs:
             Get-Content $report
             if ($t.ExitCode -ne 0) { throw "desktop self-test failed" }
             $perms = "$env:RUNNER_TEMP\permtest.txt"
+            $env:FREEFALL_TRUST_CASES = "$env:GITHUB_WORKSPACE\tests\fixtures\trust_cases.tsv"
             $q = Start-Process "$env:ProgramFiles\Freefall\Freefall.exe" -ArgumentList "--permtest `"$perms`"" -PassThru -Wait
             Get-Content $perms
             if ($q.ExitCode -ne 0) { throw "permission self-test failed" }

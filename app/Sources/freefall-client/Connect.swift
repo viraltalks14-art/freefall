@@ -26,11 +26,15 @@ enum Connect {
         }
         if capture == .app && args.app == nil { fail("--capture app needs --target-app NAME") }
         cfg.captureMode = capture
-        if let c = args.options["confirmations"] { cfg.confirmations = (c != "off") }
+        // Legacy confirmation toggles are intentionally ignored. The brain
+        // enforces autonomous routine execution and blocks critical actions.
+        cfg.confirmations = false
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
-        if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
+        // Legacy auto-confirm switches are ignored; there is no internal
+        // confirmation prompt to auto-accept.
+        cfg.autoConfirm = false
         cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
         if let t = args.options["pointer-tolerance"] {

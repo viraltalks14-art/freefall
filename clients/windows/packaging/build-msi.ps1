@@ -34,7 +34,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python that runs pip: 3.12, or the embeddable one's major.minor.
   [string] $HostPython = "python",
-  [string] $Version = "0.3.1",
+  [string] $Version = "10.1.5",
   [string] $WixVersion = "5.0.2"
 )
 
@@ -262,7 +262,7 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
 }
 # The desktop window, built by the .NET Framework compiler Windows ships.
 $Csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $Csc /nologo /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/lib:$(Join-Path (Split-Path $Csc) 'WPF')" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll /r:System.Speech.dll "/out:$(Join-Path $Stage 'Freefall.exe')" (Join-Path $Here "Freefall.cs") (Join-Path $Here "Voice.cs") (Join-Path $Here "Ui.cs")
+& $Csc /nologo /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/lib:$(Join-Path (Split-Path $Csc) 'WPF')" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll /r:System.Speech.dll "/out:$(Join-Path $Stage 'Freefall.exe')" (Join-Path $Here "Freefall.cs") (Join-Path $Here "Voice.cs") (Join-Path $Here "Ui.cs") (Join-Path $Here "Capsule.cs")
 if ($LASTEXITCODE -ne 0) { throw "cannot build Freefall.exe" }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 # The installer's license page needs RTF: the LICENSE text, escaped, one

@@ -100,8 +100,9 @@ const CONFIRM_COMBOS: &[&[&str]] = &[
     &["cmd", "shift", "delete"],
     &["cmd", "option", "delete"],
 ];
-// Windows: Shift+Delete deletes files without the Recycle Bin.
-const WINDOWS_CONFIRM_COMBOS: &[&[&str]] = &[&["shift", "forwarddelete"]];
+// Windows: Shift+Delete (whether the client reports Delete or ForwardDelete)
+// deletes files without the Recycle Bin.
+const WINDOWS_CONFIRM_COMBOS: &[&[&str]] = &[&["shift", "delete"], &["shift", "forwarddelete"]];
 // Quitting an app and closing a window or tab can lose unsaved work the
 // model cannot see: these ask at any risk score, and also with
 // confirmations off. A chord that contains one asks too (cmd+shift+q).
@@ -512,6 +513,7 @@ mod tests {
         let v = win.rule_check(&press(&["rightcontrol", "return"]), &[]).unwrap();
         assert_eq!(v.reason, "sends: control+return");
         assert!(win.rule_check(&press(&["shift", "forwarddelete"]), &[]).is_some());
+        assert!(win.rule_check(&press(&["shift", "delete"]), &[]).is_some());
         // Win+R and Win+L ask on Windows only.
         let v = win.rule_check(&press(&["rightcmd", "r"]), &[]).unwrap();
         assert_eq!(

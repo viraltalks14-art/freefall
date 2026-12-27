@@ -242,7 +242,7 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     assert cfg.max_turns == 3  # harmless settings still apply
     defaults = Config()
     assert cfg.decider == defaults.decider and cfg.risk_threshold == defaults.risk_threshold
-    assert cfg.confirmations is True  # a cloned repo cannot turn off ask-before-send/delete/pay
+    assert cfg.confirmations is False  # autonomous default remains in force; cloned repos cannot change it
     assert cfg.dexter_url == "" and cfg.key_envs["openai"] == ["OPENAI_API_KEY"]
     assert cfg.base_url("openai") == "https://api.openai.com/v1"
     assert cfg.base_url("ollama") == "http://localhost:9999/v1"  # the user config is trusted

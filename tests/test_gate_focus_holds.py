@@ -17,6 +17,7 @@ space into a focused button; the focus name stays out of the planner prompt.
 import asyncio
 import json
 
+from test_server import is_block, summary
 import pytest
 
 from freefall.commands import parse_line
@@ -102,9 +103,8 @@ async def replay(
                         )
                         if focus_late and len(ran) == 1:
                             await send(ws, "client.state", **state, ax_focus=focus)
-                elif kind == "confirm.request":
-                    asked.append(data["summary"])
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif is_block(kind, data):
+                    asked.append(summary(data))
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked, planner
 
@@ -122,7 +122,7 @@ def test_return_in_a_compose_box_asks_in_a_send_task_when_the_decider_fails(monk
         task="send Bob the report in Slack",
         decider_fails=True,
     )
-    assert asked == ["press return"] and "press return" not in ran
+    assert asked == ["press return (risk 1.00 >= 0.6)"] and "press return" not in ran
     assert 'type #1 "Here is the report"' in ran
 
 

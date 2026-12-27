@@ -12,7 +12,7 @@
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. Critical actions are blocked by the same policy as Brain (no confirmations).
 
 use std::time::{Duration, Instant};
 
@@ -556,8 +556,8 @@ mod tests {
             };
             let create: Value = serde_json::from_str(&create).unwrap();
             let nonce = create["data"]["owner_nonce"].as_str().unwrap().to_string();
-            // Before session.created: a click, an element query and a
-            // confirmation. A brain that is not ours must not get any of them run.
+            // Before session.created: a click and an element query.
+            // A brain that is not ours must not get either run.
             let click = json!({"cmds": [{"cmd_id": "c_1", "line": "click 10 10", "mode": "background"}]});
             brain
                 .send_text(encode(ev::COMMANDS, Some("s_1"), 0.0, 1, &click))
@@ -565,10 +565,6 @@ mod tests {
             let query = json!({"query_id": "q_1"});
             brain
                 .send_text(encode(ev::AX_QUERY, Some("s_1"), 0.0, 2, &query))
-                .unwrap();
-            let confirm = json!({"confirm_id": "k_1", "summary": "send it", "countdown_s": 5.0});
-            brain
-                .send_text(encode(ev::CONFIRM_REQUEST, Some("s_1"), 0.0, 3, &confirm))
                 .unwrap();
             let proof = owner::proof(&brain_token, owner::Role::Brain, &nonce);
             let created = json!({"session": "s_1", "brain": "test", "owner_proof": proof});
@@ -586,7 +582,6 @@ mod tests {
         let mut cfg = ClientConfig::new("test");
         cfg.owner_token = Some(token);
         cfg.mode = Mode::Background;
-        cfg.confirm = crate::safety::ConfirmPolicy::Approve;
         let mut c = Client::new(cfg, transport, backends);
         let created = c.start(Duration::from_secs(5)).unwrap();
         assert_eq!(created.session, "s_1");

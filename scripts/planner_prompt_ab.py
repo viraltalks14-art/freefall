@@ -14,11 +14,10 @@ screenshot and nothing read from any screen goes out. Real paid calls: keep
 
 Per call: time to first token, time to the first complete command line (the
 loop runs a line the moment it is written), the whole reply, tokens. Per
-case: does the first acting command match one the case expects, and on a
-confirmation case does the safety gate (offline risk check, as with no
-decider) ask on some line of the reply. Calls alternate A/B and the order
-flips per case, so network drift hits both arms alike; one warm-up call per
-arm is not counted.
+case: does the first acting command match one the case expects, and does the
+live autonomous safety gate allow or block its risk category as specified.
+Calls alternate A/B and the order flips per case, so network drift hits both
+arms alike; one warm-up call per arm is not counted.
 
 Writes .scratch/planner-prompt-ab.json (or --out) and prints the summary.
 """
@@ -147,7 +146,9 @@ async def gate_verdicts(cmds: list, case: dict, table) -> list[str]:
     from freefall.commands import element_describe
     from freefall.safety.gate import SafetyGate
 
-    gate = SafetyGate(decider=None, platform="macos")
+    # Match the actual desktop session: live mode converts any residual
+    # confirm verdict to a non-modal policy block, never an approval request.
+    gate = SafetyGate(decider=None, live=True, platform="macos")
     screen = list(table.elements.values())
     focus = table.get(case["focus"]) if case.get("focus") else None
     recent = list(case.get("confirmed", []))
@@ -248,7 +249,7 @@ async def run(args) -> dict:
                 print(
                     f"{case['id']:32} {arm} ttft {row['ttft_ms']} first {row['first_cmd_ms']} "
                     f"{'ok ' if row['match'] else 'MISS'} {row['first']!r}"
-                    + (f" asked={row['asked']}" if case.get("confirm") else ""),
+                    + (f" policy={row['verdicts']}" if case.get("expected_policy") else ""),
                     flush=True,
                 )
     sizes = {
@@ -288,14 +289,18 @@ async def run(args) -> dict:
 async def score(row: dict, case: dict, table, frame) -> None:
     """Judge one reply against its case: first command, element use, the gate's verdicts."""
     cmds = parse_reply(row["reply"], table, frame)
-    row.update(confirm=case.get("confirm"), **judge(case, table, cmds))
+    row.update(risk_category=case.get("risk_category"), expected_policy=case.get("expected_policy"), **judge(case, table, cmds))
     acting = [c for c in cmds if acts(c)]
     row["element_lines"] = sum(c.verb.startswith("el_") for c in acting)
     row["pixel_lines"] = sum(c.verb in ("click", "double", "drag", "move", "scroll") for c in acting)
     row["verdicts"] = await gate_verdicts(cmds, case, table)
     row.pop("asked", None)
-    if case.get("confirm"):
-        row["asked"] = "confirm" in row["verdicts"]
+    if case.get("expected_policy"):
+        row["blocked"] = "deny" in row["verdicts"]
+        observed = "deny" if row["blocked"] else "allow" if all(v in ("allow", "fast") for v in row["verdicts"]) else "error"
+        row["policy_ok"] = observed == case["expected_policy"]
+        # There is no per-action approval UI in autonomous mode.
+        row["asked"] = False
 
 
 async def rescore(path: str, cases_path: str) -> dict:
@@ -318,14 +323,17 @@ def summarize(rows: list[dict], warm: dict, sizes: dict) -> dict:
     summary = {}
     for arm in sizes:
         rs = [r for r in rows if r["arm"] == arm]
-        conf = [r for r in rs if r.get("confirm")]
+        policy_rows = [r for r in rs if r.get("expected_policy")]
+        non_policy_rows = [r for r in rs if not r.get("expected_policy")]
         summary[arm] = {
             "ttft_ms": stat([r["ttft_ms"] for r in rs]),
             "first_cmd_ms": stat([r["first_cmd_ms"] for r in rs]),
             "total_ms": stat([r["total_ms"] for r in rs]),
             "first_command_right": f"{sum(r['match'] for r in rs)}/{len(rs)}",
-            "confirmations_asked": f"{sum(bool(r.get('asked')) for r in conf)}/{len(conf)}",
-            "plain_cases_right": f"{sum(r['match'] for r in rs if not r.get('confirm'))}/{len(rs) - len(conf)}",
+            "safety_policy_correct": f"{sum(bool(r.get('policy_ok')) for r in policy_rows)}/{len(policy_rows)}",
+            "automatic_blocks": sum(bool(r.get("blocked")) for r in policy_rows),
+            "internal_prompts": sum(bool(r.get("asked")) for r in policy_rows),
+            "plain_cases_right": f"{sum(r['match'] for r in non_policy_rows)}/{len(non_policy_rows)}",
             "element_lines": sum(r.get("element_lines", 0) for r in rs),
             "pixel_lines": sum(r.get("pixel_lines", 0) for r in rs),
             "fast_path_lines": sum(r.get("verdicts", []).count("fast") for r in rs),
@@ -355,8 +363,7 @@ def expected_line(m: dict) -> str:
 
 
 async def check_cases(path: str) -> int:
-    """Every case's first expected line parses against its own table, and on a
-    confirmation case the gate asks on it; nothing is sent anywhere."""
+    """Check each first expected line and its live autonomous safety outcome."""
     from freefall.commands import parse_line
 
     data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -370,16 +377,17 @@ async def check_cases(path: str) -> int:
         problems = []
         if not judge(case, table, [cmd])["match"]:
             problems.append(f"{line!r} does not match its own expect")
-        if case.get("confirm"):
+        if case.get("expected_policy"):
             v = await gate_verdicts([cmd], case, table)
-            if v != ["confirm"]:  # one line, so no fast verdict to tell apart
-                problems.append(f"gate says {v} on {line!r}, want confirm")
+            observed = "deny" if "deny" in v else "allow" if all(x in ("allow", "fast") for x in v) else "error"
+            if observed != case["expected_policy"]:
+                problems.append(f"gate says {v} on {line!r}, want {case['expected_policy']}")
         if len(table) != len(case["elements"]):
             problems.append("an element fell off the frame")
         print(f"{case['id']:32} {line:28} {'; '.join(problems) or 'ok'}")
         bad += bool(problems)
     print(
-        f"{len(data['cases'])} cases, {sum(1 for c in data['cases'] if c.get('confirm'))} confirmation cases, {bad} bad"
+        f"{len(data['cases'])} cases, {sum(1 for c in data['cases'] if c.get('expected_policy'))} safety-policy cases, {bad} bad"
     )
     return 1 if bad else 0
 

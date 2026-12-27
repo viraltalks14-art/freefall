@@ -21,6 +21,7 @@ decider returning the same low scores. No real model is called.
 import asyncio
 import json
 
+from test_server import is_block, summary
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.elements import parse_table
@@ -87,9 +88,8 @@ async def replay(monkeypatch, elements, script, task, risk, platform="macos"):
                     for c in data["cmds"]:
                         ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
-                elif kind == "confirm.request":
-                    asked.append(data["summary"])
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif is_block(kind, data):
+                    asked.append(summary(data))
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked
 

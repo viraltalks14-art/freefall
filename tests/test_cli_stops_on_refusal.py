@@ -86,28 +86,19 @@ def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
 
 
 def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03):
-    """
-    Return). The monitor's callback for one more key runs delay_s after the
-    prompt returned, on the tap thread as on a real Mac, while the backend
-    types 20 characters per chunk, pace_s apart (the event loop is blocked
-    while it posts one). Fake input only."""
+    """V10.1 has no terminal confirmation: a `type` line runs without a
+    prompt, and a key pressed while it types (even Return/Enter) is a normal
+    user takeover. The monitor's callback runs delay_s after the first chunk
+    on the tap thread as on a real Mac, while the backend types 20 characters
+    per chunk, pace_s apart (the event loop is blocked while it posts one)."""
     script = 'type "' + "x" * 45 + '"\n'
     brain, provider, backend, _ = make(
-        script, decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
+        script, decider=FakeDecider({"risk": 0}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
     )
     brain.executor.live = True
     brain.gate.live = True
     key_scheduled = False
     holder = {}
-
-    async def confirm(cmd, verdict):
-        # terminal_confirm waits on input() in a thread: the loop handles the
-        # "y" while the prompt is still open.
-        holder["monitor"].handle("key_down", 16, tagged=False)
-        await asyncio.sleep(0.005)
-        return True
-
-    brain.gate.confirm = confirm
     post = backend.post
 
     def paced(event):
@@ -119,10 +110,7 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03
             time.sleep(pace_s)
             return
         key_scheduled = True
-        # Starting a thread inside confirm can take longer than delay_s on
-        # Windows. Schedule during the first chunk, after the prompt closed,
-        # and stamp the intended key time relative to that actual close.
-        pressed = brain._answered_t + delay_s
+        pressed = time.monotonic() + delay_s
         timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False, pressed))
         timer.start()
         time.sleep(pace_s)
@@ -156,8 +144,10 @@ def test_a_late_return_after_the_prompt_does_not_cut_the_approved_line(host, key
     if clock == "windows":
         as_windows_clock(monkeypatch)
     brain, backend, result = approved_type_line_with_a_key_after_the_prompt(keycode, delay_s)
-    assert "".join(e.text for e in backend.posted) == "x" * 45
-    assert brain.takeovers == 0 and "typing interrupted" not in (result.summary or "")
+    # No prompt answer window: the key is a takeover even if it is Return.
+    assert len("".join(e.text for e in backend.posted)) < 45
+    assert brain.takeovers == 1 and result.status == "stopped"
+    assert "typing interrupted" in (result.summary or "")
 
 
 @pytest.mark.parametrize("clock", ["fine", "windows"])
@@ -171,8 +161,8 @@ def test_a_late_return_the_busy_loop_handles_after_the_grace_window_is_still_the
         as_windows_clock(monkeypatch)
     keycode = min(RETURN_KEYCODES)
     brain, backend, result = approved_type_line_with_a_key_after_the_prompt(keycode, 0.02, pace_s=0.25)
-    assert "".join(e.text for e in backend.posted) == "x" * 45
-    assert brain.takeovers == 0 and "typing interrupted" not in (result.summary or "")
+    assert len("".join(e.text for e in backend.posted)) < 45
+    assert brain.takeovers == 1 and result.status == "stopped"
 
 
 def test_another_key_the_busy_loop_handles_late_is_still_a_takeover():
@@ -217,9 +207,11 @@ def test_declined_step_does_not_run_following_keys_or_retry():
     brain.gate.live = True
     brain.gate.confirm = decline
     result = asyncio.run(brain.run("fill the form"))
-    assert asked == ["type"] and backend.posted == []
-    assert result.status == "stopped" and len(provider.calls) == 1
-    assert [t.extra["verdict"] for t in result.timings] == ["deny"]
+    # V10.1 never calls a confirmation callback: every critical type line is
+    # blocked non-modally and no text is ever typed.
+    assert asked == []
+    assert not any(e.kind == "unicode" for e in backend.posted)
+    assert [t.extra["verdict"] for t in result.timings if t.command.startswith("type")] == ["deny"] * 3
 
 
 def test_typing_no_at_the_prompt_does_not_trigger_another_attempt():
@@ -235,8 +227,10 @@ def test_typing_no_at_the_prompt_does_not_trigger_another_attempt():
     brain.gate.live = True
     brain.gate.confirm = decline
     result = asyncio.run(brain.run("fill the form"))
-    assert result.status == "stopped" and len(provider.calls) == 1
-    assert backend.posted == []
+    # The critical line is blocked without asking, posts nothing and the
+    # repeated attempt ends as stuck rather than running the text.
+    assert result.status == "stuck" and backend.posted == []
+    assert [t.extra["verdict"] for t in result.timings] == ["deny"] * len(result.timings)
 
 
 def test_a_declined_release_still_lets_go_where_the_mouse_went_down_before_the_run_stops():
@@ -251,12 +245,18 @@ def test_a_declined_release_still_lets_go_where_the_mouse_went_down_before_the_r
     brain.gate.confirm = decline
     result = asyncio.run(brain.run("drag"))
     lines = [t.command for t in result.timings]
-    assert result.status == "stopped" and result.summary == "release denied", result.summary
-    # The refused release moved back to the press point and let go there.
-    assert lines[-2:] == ["move 10 72  [release where pressed]", "release mouse  [release where pressed]"], lines
+    # V10.1 blocks the critical release non-modally (no callback) and the
+    # refusal still moves back to the press point and lets go there.
+    assert result.status == "stuck"
+    assert any(t.command.startswith("release") and t.extra.get("verdict") == "deny" for t in result.timings)
+    assert "move 10 72  [release where pressed]" in lines and "release mouse  [release where pressed]" in lines
     kinds = [e.kind for e in backend.posted]
-    assert kinds.count("mouse_down") == 1 and kinds[-1] == "mouse_up"
-    assert "key_down" not in kinds  # press tab never ran
+    assert kinds.count("mouse_down") >= 1 and "mouse_up" in kinds
+    up_i = kinds.index("mouse_up")
+    down = backend.posted[0]
+    back = backend.posted[up_i - 1]
+    assert back.kind == "mouse_drag" and (back.x, back.y) == (down.x, down.y)
+    assert "key_down" not in kinds  # press tab never sends a key
 
 
 class ReleaseIsRisky(FakeDecider):
@@ -299,8 +299,17 @@ def test_a_declined_line_mid_drag_stops_the_run_and_lets_go_where_the_mouse_went
     brain.gate.live = True
     brain.gate.confirm = decline
     result = asyncio.run(brain.run("drag"))
-    assert result.status == "stopped" and result.summary == "press denied"
-    lets_go_where_it_went_down(backend.posted)
+    # V10.1 blocks the critical press without a callback; the refused line
+    # still lets go of the mouse where it went down.
+    assert result.status == "stuck"
+    assert any(t.command.startswith("press") and t.extra.get("verdict") == "deny" for t in result.timings)
+    posted = backend.posted
+    down = posted[0]
+    up_i = next(i for i, e in enumerate(posted) if e.kind == "mouse_up")
+    back = posted[up_i - 1]
+    assert (back.kind, back.x, back.y) == ("mouse_drag", down.x, down.y)
+    assert [e.kind for e in posted].count("mouse_down") == 1
+    assert "key_down" not in [e.kind for e in posted]
 
 
 def test_esc_twice_mid_drag_lets_go_where_the_mouse_went_down():

@@ -74,7 +74,7 @@ async def streamed(g, lines):
 def asks_last(verdicts):
     *before, last = verdicts
     assert all(v.action == "allow" for v in before), [(v.action, v.reason) for v in before]
-    assert last.action == "deny" and last.reason.startswith("deletes:") and "not confirmed" in last.reason, (
+    assert last.action == "deny" and last.reason.startswith("deletes:") and last.policy_block and last.critical, (
         last.action,
         last.reason,
     )
@@ -106,7 +106,7 @@ def test_holding_a_key_that_is_not_a_modifier_gets_a_risk_check():
         return decider.calls, held
 
     calls, held = asyncio.run(go())
-    assert calls and held.action == "deny" and "not confirmed" in held.reason
+    assert calls and held.action == "deny" and held.policy_block
 
 
 # ------------------------------------------------ the client's held keys (WireGate)
@@ -152,7 +152,7 @@ def test_a_key_the_client_reports_held_counts_for_the_gate(monkeypatch, platform
     as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(reported, ["press delete"], platform=platform)
     assert verdicts[0].action == "deny" and verdicts[0].reason.startswith("deletes:")
-    assert asked and asked[0][0] == "press delete"
+    assert verdicts[0].policy_block and asked == []
 
 
 def test_a_reported_mouse_button_makes_release_all_a_checked_release():
@@ -203,11 +203,11 @@ def test_a_declined_hold_is_not_held(monkeypatch, platform, modifier):
     "platform, modifier, named",
     [("macos", "cmd", "deletes: cmd+delete"), ("windows", "shift", "deletes: forwarddelete+shift")],
 )
-def test_confirmations_off_allows_and_names_the_shortcut(monkeypatch, platform, modifier, named):
+def test_confirmations_off_still_blocks_and_names_the_shortcut(monkeypatch, platform, modifier, named):
     as_brain_host(monkeypatch, platform)
     verdicts = asyncio.run(in_order(gate(platform, confirmations=False), [f"hold {modifier}", "press delete"]))
-    assert verdicts[-1].action == "allow"
-    assert verdicts[-1].reason == f"{named} (confirmations off)"
+    assert verdicts[-1].action == "deny" and verdicts[-1].policy_block and verdicts[-1].critical
+    assert verdicts[-1].reason.startswith(named)
 
 
 @pytest.mark.parametrize("lines", [["hold cmd", "press t"], ["hold shift", "press delete"], ["hold cmd", "hold up"]])

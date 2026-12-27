@@ -1155,50 +1155,23 @@ async def next_of(sent, kind):
         assert k != "computer.commands", data  # nothing reaches the app first
 
 
-def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_it(monkeypatch):
+def test_live_critical_act_is_blocked_without_confirmation_and_stop_clears_it(monkeypatch):
     async def run():
         s, sent = live_confirm_session(monkeypatch)
         await s.live_start()
         try:
             async with asyncio.timeout(5):
-                # Through Live's own tool dispatch, as the model calls it.
-                call = LiveEvent(
-                    "tool_call", call_id="a1", name="act", args={"lines": ['type "pay now"', "press return"]}
-                )
-                await s.live._on_event(call)
-                (act,) = s.live.tasks
-                ask = await next_of(sent, "confirm.request")
-                assert ask["confirm_id"] in s.pending and s.acting
-                # Typed request, instant command, delegate, another Live act or draw, insert, MCP act, mode change.
-                for text in ("scroll down", "send the invoice"):
-                    with pytest.raises(ValueError, match="busy"):
-                        await s.start(text, user=True)
-                assert not (await s.live.tool_task("delegate", "send the invoice"))["ok"]
-                assert (await asyncio.create_task(s.live_act(["press return"])))[0].startswith("busy")
-                # A valid Live draw waits behind the pending act: nothing is drawn or asked.
                 await s.live._on_event(
-                    LiveEvent("tool_call", call_id="d1", name="draw", args={"lines": ["box 1 1 20 20"]})
+                    LiveEvent("tool_call", call_id="a1", name="act", args={"lines": ['type "pay now"', "press return"]})
                 )
-                (drawing,) = s.live.tasks - {act}
-                await asyncio.sleep(0.05)
-                assert not drawing.done() and s.acting_owner is act
-                with pytest.raises(ValueError, match="busy"):
-                    await s.insert_answer("hello")
-                with pytest.raises(ValueError, match="busy"):
-                    await s.call("act", lines=["press return"])
-                with pytest.raises(ValueError, match="busy"):
-                    await s.call("set_mode", mode="dry-run")
+                await asyncio.gather(*list(s.live.tasks), return_exceptions=True)
+                assert not s.pending
+                assert not s.acted
+                assert not any(k in ("confirm.request", "computer.commands") for k, _ in list(sent._queue))
+                (name, result), = s.live.backend.results
+                assert name == "act" and not result["ok"] and "denied" in result["error"]
                 await s.stop()
-                # Stop waited for the Live batch: the turn is free and the question is gone.
-                assert act.done() and drawing.done() and not s.acting and ask["confirm_id"] not in s.pending
-                s.idle()
-                # A late "yes" for the dropped question runs nothing.
-                await s.receive(
-                    json.dumps(dict(type="confirm.reply", data=dict(confirm_id=ask["confirm_id"], approved=True)))
-                )
-                await asyncio.sleep(0.05)
-            assert not s.acted
-            assert all(k != "computer.commands" for k, _ in list(sent._queue))
+                assert not s.pending and not s.acting and not s.stopping
         finally:
             await s.close()
 
@@ -1249,7 +1222,7 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
     asyncio.run(run())
 
 
-def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch):
+def test_a_denied_live_act_drops_queued_acts_and_draws_without_prompt(monkeypatch):
     async def run():
         s, sent = live_confirm_session(monkeypatch)
         await s.live_start()
@@ -1262,28 +1235,21 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
                 ]
                 for cid, name, lines in calls:
                     await s.live._on_event(LiveEvent("tool_call", call_id=cid, name=name, args={"lines": lines}))
-                ask = await next_of(sent, "confirm.request")
-                await s.receive(
-                    json.dumps(dict(type="confirm.reply", data=dict(confirm_id=ask["confirm_id"], approved=False)))
-                )
-                await asyncio.gather(*s.live.tasks, return_exceptions=True)
-                (denied, queued_act, queued_draw) = s.live.backend.results
-                assert denied[0] == "act" and not denied[1]["ok"] and "denied" in denied[1]["error"], denied
-                assert queued_act == ("act", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
-                assert queued_draw == ("draw", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
-                # Only the denied line was asked about, and nothing reached the app.
-                assert all(k != "confirm.request" for k, _ in list(sent._queue))
-                assert all(k != "computer.commands" for k, _ in list(sent._queue))
-                assert not s.acting
+                await asyncio.gather(*list(s.live.tasks), return_exceptions=True)
+                assert not s.pending and not s.acting
+                results = {call_id: result for (name, result), call_id in zip(s.live.backend.results, ("a1", "a2", "d1"))}
+                assert not results["a1"]["ok"] and "denied" in results["a1"]["error"]
+                assert not results["a2"]["ok"] and QUEUED_AFTER_DENY in results["a2"]["error"]
+                assert not results["d1"]["ok"] and QUEUED_AFTER_DENY in results["d1"]["error"]
+                assert not s.acted
+                assert all(k not in ("confirm.request", "computer.commands") for k, _ in list(sent._queue))
                 s.idle()
-                # An act the model sends after the deny is asked about as usual.
                 await s.live._on_event(
                     LiveEvent("tool_call", call_id="a3", name="act", args={"lines": ["press return"]})
                 )
-                again = await next_of(sent, "confirm.request")
-                assert again["confirm_id"] != ask["confirm_id"]
-                await s.stop()
-            assert not s.acted
+                await asyncio.gather(*list(s.live.tasks), return_exceptions=True)
+                assert not s.pending and not s.acted
+                assert all(k != "confirm.request" for k, _ in list(sent._queue))
         finally:
             await s.close()
 
@@ -1291,34 +1257,39 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
 
 
 def test_stop_does_not_wait_long_for_a_stalled_live_tool_reply(monkeypatch):
-    """A cancelled Live tool lets go of the turn, then sends "stopped by the
-    user"; a stalled provider socket must not hold stop for that send."""
+    """Stop releases the desktop turn even when the Live result sender stalls."""
     from freefall.server import session as session_mod
 
     monkeypatch.setattr(session_mod, "LIVE_TOOL_STOP_WAIT_S", 0.2)
 
     async def run():
-        s, sent = live_confirm_session(monkeypatch)
+        s, _ = local_session()
+        s.local, s.target_app, s.capture_mode = False, "FixtureApp", "app"
+        commands = asyncio.Queue()
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                commands.put_nowait(data["cmds"][0])
+
+        s.emit = emit
         await s.live_start()
         stalled = asyncio.Event()
 
         async def send_tool_result(call_id, name, result):
             stalled.set()
-            await asyncio.Event().wait()  # the socket never drains
+            await asyncio.Event().wait()
 
         s.live.backend.send_tool_result = send_tool_result
         try:
             async with asyncio.timeout(5):
-                await s.live._on_event(
-                    LiveEvent("tool_call", call_id="a1", name="act", args={"lines": ['type "pay now"']})
-                )
+                await s.live._on_event(LiveEvent("tool_call", call_id="a1", name="act", args={"lines": ["press down"]}))
+                command = await commands.get()
+                assert command["line"] == "press down"
                 (act,) = s.live.tasks
-                await next_of(sent, "confirm.request")
                 loop = asyncio.get_running_loop()
                 t0 = loop.time()
                 await s.stop()
                 assert loop.time() - t0 < 1.5
-                # The reply is still stuck, but the turn is free.
                 await stalled.wait()
                 assert not act.done() and not s.acting and not s.stopping
                 s.idle()

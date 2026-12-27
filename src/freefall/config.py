@@ -211,7 +211,7 @@ class Config:
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
     # safety
-    risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
+    risk_threshold: float = 0.6  # normalized 0..1; conservative findings are auto-run only when noncritical and unambiguous
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
     # First tier of the risk check: `press #N` on, or `type #N` of one plain
@@ -219,12 +219,11 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
-    # Ask before irreversible, high-risk actions (send, delete, pay,
-    # credentials). False: ask only before quit and close shortcuts; deny
-    # rules still apply. Only the app
-    # that started this brain can turn it off per session (session.create
-    # `confirmations: false`); other clients can only turn it on.
-    confirmations: bool = True
+    # Autonomous default: routine, noncritical and unambiguous actions never
+    # pause for an internal confirmation. Critical and uncertain actions remain
+    # blocked by the central safety policy; this flag only controls conservative
+    # noncritical risk verdicts. A client cannot turn confirmations on remotely.
+    confirmations: bool = False
     # Providers and deciders an MCP caller (freefall_run_task) or the client's
     # live.start may choose besides `provider`, `decider` and `live_provider`
     # (safety/egress.py). Local ones are always allowed. An entry without a
@@ -587,6 +586,11 @@ def load_config(
             named.add(name)
     if overrides:
         named |= _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # V10.1.5: internal permission prompts were removed from the product.
+    # A stale config file or environment variable must not re-enable the old
+    # pause/block mode and make ordinary actions appear to need approval.
+    cfg.confirmations = False
+    named.discard("confirmations")
     if app_provider and not (overrides or {}).get("provider"):
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")

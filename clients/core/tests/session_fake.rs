@@ -9,7 +9,7 @@ use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::safety::{Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -272,18 +272,14 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 }
 
 #[test]
-fn confirmations_are_denied_and_queries_never_read_other_apps() {
+fn queries_never_read_other_apps_and_confirmations_do_not_exist() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
-    assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);
     brain.say(
         "confirm.request",
         json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
     );
     c.pump(T).unwrap();
-    assert_eq!(
-        brain.expect("confirm.reply"),
-        json!({"confirm_id": "k1", "approved": false})
-    );
+    assert!(brain.sent.borrow().iter().all(|(k, _)| k != "confirm.reply"));
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
     assert_eq!(

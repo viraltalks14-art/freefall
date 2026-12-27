@@ -16,6 +16,7 @@ replays are the reporter's repro (Sachin-dev001), turned around.
 import asyncio
 import json
 
+from test_server import is_block, summary
 import pytest
 
 from freefall.brain.loop import Brain, BrainConfig, keeps_app
@@ -81,9 +82,8 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
                             await ws.send(frame(seq=seq[0]))
                             await send(ws, "media.frame.meta", seq=seq[0], display=7)
                             await send(ws, "ax.elements", **payload(*elements, seq=seq[0]))
-                elif kind == "confirm.request":
-                    asked.append((len(ran), data["summary"]))  # asked after len(ran) lines ran
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif is_block(kind, data):
+                    asked.append((len(ran), summary(data)))  # asked after len(ran) lines ran
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked
 
@@ -128,7 +128,7 @@ def test_return_with_unknown_focus_still_asks(monkeypatch):
 
 def test_a_send_word_in_the_task_still_makes_the_offline_check_ask_at_the_click(monkeypatch):
     ran, asked = run(monkeypatch, [MESSAGE, SEND], CLICK_THEN_RETURN, task="Reply to Bob: on my way", decider="local")
-    assert asked == [(0, "click 20 78")] and ran == []
+    assert asked == [(0, "click 20 78 (risk 1.00 >= 0.6)")] and ran == []
 
 
 @pytest.mark.parametrize(

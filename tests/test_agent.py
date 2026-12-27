@@ -22,7 +22,8 @@ def run(model, task="abre el bloc i escrive hola", confirm=False, history=None):
         sent.append(m)
         if m["type"] == "confirm":
             return {"ok": confirm}
-        return {"ok": True, "front_process": "notepad", "elements": []}
+        return {"ok": True, "front_process": "notepad", "elements": [],
+                "target": {"name": "Documento", "type": "Document"}}
 
     return asyncio.run(Agent(model, window, history).run(task)), sent
 
@@ -199,9 +200,10 @@ def test_dangerous_effects_still_ask():
         assert level({"action": "type", "text": text}, {"front_process": "powershell"}) == "alto", text
 
 
-def test_stop_while_confirming_is_reported_as_stopped():
+def test_stop_during_inspection_is_reported_as_stopped_and_no_confirm_exists():
     async def window(m):
-        if m["type"] == "confirm":
+        assert m["type"] != "confirm"  # V10: no confirmation window, ever
+        if m["type"] == "inspect":
             return {"ok": False, "stopped": True}
         return {"ok": True, "front_process": "notepad", "elements": []}
 
@@ -236,13 +238,15 @@ def test_research_reads_the_web_without_touching_the_desktop(monkeypatch):
     assert "10 euros" in model.seen[1][1].content
 
 
-def test_research_asks_before_sending_private_data(monkeypatch):
+def test_research_blocks_private_data_without_any_confirmation(monkeypatch):
     from freefall import web
 
     monkeypatch.setattr(web, "search", lambda q: 1 / 0)
     model = Model([{"action": "search", "query": "ana.perez@gmail.com"}])
     result, sent = run(model, "busca cosas")
-    assert result[0] == "Detenido por seguridad" and sent[-1]["type"] == "confirm"
+    assert result[0] == "Detenido por seguridad"
+    assert not [m for m in sent if m["type"] == "confirm"]
+    assert sent[-1]["type"] == "notice" and "bloqueada" in sent[-1]["text"].lower()
 
 
 def test_web_refuses_local_addresses_and_parses_results():
@@ -328,3 +332,48 @@ def test_batch_stops_if_another_window_takes_over():
 
     asyncio.run(Agent(model, window).run("escribe algo"))
     assert acts(sent) == ["open", "type"]
+
+
+def test_corrupt_history_rows_do_not_break_context(tmp_path):
+    history = tmp_path / "history.jsonl"
+    history.write_text('''{"user":"tarea buena","status":"Hecho","text":"resultado"}\n{"user":"fila incompleta"}\nno-json\n''', "utf-8")
+
+    async def window(_message):
+        return {"ok": True}
+
+    agent = Agent(Model(), window, history)
+    context = agent.history()
+    assert "tarea buena" in context and "resultado" in context
+    assert "fila incompleta" not in context
+
+
+def test_memory_failure_does_not_prevent_agent_from_answering():
+    class BrokenMemory:
+        def recall(self, _query):
+            raise ValueError("estado corrupto")
+
+    async def window(_message):
+        return {"ok": True}
+
+    agent = Agent(Model(), window, memory=BrokenMemory())
+    assert "no disponible" in agent.notes("proyecto")
+
+
+def test_history_write_failure_does_not_hide_completed_result(tmp_path, monkeypatch):
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x", "utf-8")
+    history = blocker / "history.jsonl"
+
+    async def window(_message):
+        return {"ok": True}
+
+    agent = Agent(Model(), window, history)
+
+    async def completed(_task, _voice=False):
+        return "Hecho", "resultado comprobado"
+
+    monkeypatch.setattr(agent, "_fast", completed)
+    status, text = asyncio.run(agent.run("hazlo"))
+    assert status == "Hecho"
+    assert "resultado comprobado" in text
+    assert "no se pudo guardar en el historial" in text

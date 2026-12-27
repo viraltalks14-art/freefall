@@ -13,6 +13,7 @@ Fake planner, fake decider, the test client. No model, no OS input."""
 import asyncio
 import json
 
+from test_server import is_block, summary
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 
@@ -73,9 +74,8 @@ def test_a_dropped_turns_planned_click_does_not_move_the_focus_the_next_plan_is_
                             ran.append(c["line"])
                             result = dict(cmd_id=c["cmd_id"], at=1, ok=True)
                             await send(ws, "computer.command.results", results=[result])
-                    elif kind == "confirm.request":
-                        asked.append(data["summary"])
-                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                    elif is_block(kind, data):
+                        asked.append(summary(data))
                     elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                         return
 

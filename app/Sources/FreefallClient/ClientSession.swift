@@ -9,26 +9,25 @@ public struct SessionConfig {
     public var driveConsent = false
     /// The owner token of the brain the app started (BrainProcess), proved
     /// (never sent) in session.create so that brain honors the user's Drive
-    /// consent, confirmations and Live provider, and required back from it
+    /// consent and Live provider, and required back from it
     /// before anything else leaves the app. nil for any other brain: there
     /// the brain's own settings decide and this client can only be stricter.
     public var ownerToken: String?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
-    /// Ask before sending, deleting, paying or entering credentials. Off: ask
-    /// only before quitting an app or closing a window or tab.
-    public var confirmations = true
-    /// How long the confirmation pill waits before answering no. The brain's
-    /// countdown is a backstop (it keeps the request open longer); Settings
-    /// picks this shorter one. 10 matches the old hard cap.
+    /// Legacy compatibility setting. Autonomous operation is the default;
+    /// the shared brain blocks critical and uncertain actions without dialogs.
+    public var confirmations = false
+    /// Retained for compatibility with older confirmation events. Current
+    /// autonomous sessions do not wait on internal permission prompts.
     public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
-    /// Without an overlay (freefall-client), confirmations are answered by this policy.
+    /// Legacy compatibility only. The server blocks critical actions without a prompt.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
     /// The companion flies to each pointer or element action. It flies
@@ -314,9 +313,6 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
-        overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
-        }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
             self.send(EventType.drawEvent, e)
@@ -1098,9 +1094,6 @@ public final class ClientSession {
                 if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
                 if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
             }
-        case EventType.confirmRequest:
-            guard !takeoverPending else { return }
-            if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
         case EventType.say:
@@ -1183,17 +1176,6 @@ public final class ClientSession {
         let cap = limit.isFinite && limit > 0 ? limit : 10
         let asked = requested.isFinite && requested > 0 ? requested : cap
         return min(asked, cap)
-    }
-
-    func confirm(_ r: ConfirmRequest) {
-        if let o = overlay {
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
-        } else {
-            let ok = config.autoConfirm ?? false
-            events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
-            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
-        }
     }
 
     func ink(_ i: InkDraw) {

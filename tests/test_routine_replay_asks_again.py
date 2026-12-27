@@ -1,9 +1,9 @@
 """Release-lead checks for saved-task replay (#138, public #539).
 
-Each replayed step goes through the safety gate as if it were new. A yes
-given while recording or in an earlier replay is never reused: sends,
-deletes, purchases, payments and sign-ins ask every time. Credentials are
-never typed by a routine. Esc twice stops a replay before the next step.
+Each replayed step goes through the same safety gate as a new action. Critical
+sends, deletes, purchases, payments and sign-ins are blocked without a prompt.
+Credentials are never typed by a routine. Esc twice stops a replay before the
+next step.
 """
 
 import asyncio
@@ -24,47 +24,40 @@ def press(label):
 
 
 @pytest.mark.parametrize("label", RISKY_BUTTONS)
-def test_every_replay_of_a_risky_press_asks_again(tmp_path, monkeypatch, label):
+def test_every_replay_of_a_risky_press_is_blocked_without_confirmation(tmp_path, monkeypatch, label):
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             client.frame(dict(BUTTON, n=4, title=label))
             await client.register(press(label))
-            client.approve = True
-            assert (await client.ask())["state"] == "done"
-            assert len(client.data("confirm.request")) == 1
-            assert client.lines == ["press #4"]
+            client.approve = True  # legacy test harness input is ignored
+            first = await client.ask()
+            assert first["state"] == "stopped"
+            assert client.data("confirm.request") == []
+            assert client.lines == []
 
-            # The same routine again: the earlier yes is not reused.
+            # Replaying the same routine remains blocked; no previous answer
+            # can authorize a critical action because no answer is collected.
             client.frame(dict(BUTTON, n=4, title=label))
             client.approve = False
-            assert (await client.ask())["state"] == "stopped"
-            assert len(client.data("confirm.request")) == 2
-            assert client.lines == ["press #4"]  # nothing new was posted
+            second = await client.ask()
+            assert second["state"] == "stopped"
+            assert client.data("confirm.request") == []
+            assert client.lines == []
 
     asyncio.run(run())
 
 
-def test_a_yes_given_while_recording_is_not_saved_and_replay_asks_again(tmp_path, monkeypatch):
+def test_legacy_yes_during_recording_cannot_authorize_or_save_a_critical_send(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as first:
             planner = FakeProvider(script=['press #3\ndone "sent"\n'])
             monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
             first.approve = True
             done = await first.ask("Send the weekly report")
-            assert len(first.data("confirm.request")) == 1
-            saved = done["routine"]
-            # Only the request, target and role/label steps: no verdict, approval or command line.
-            assert set(saved) == {"request", "target", "steps"}
-            assert saved["steps"] == [dict(action="press", role="AXButton", label="Send")]
-            text = json.dumps(saved).lower()
-            assert "approv" not in text and "confirm" not in text and "verdict" not in text and "#" not in text
-
-        async with app(tmp_path, monkeypatch, mode="background") as second:
-            await second.register(saved)
-            second.approve = False
-            assert (await second.ask())["state"] == "stopped"
-            assert len(second.data("confirm.request")) == 1
-            assert second.lines == []
+            assert done["state"] == "stopped"
+            assert "routine" not in done
+            assert first.data("confirm.request") == []
+            assert first.lines == []
 
     asyncio.run(run())
 

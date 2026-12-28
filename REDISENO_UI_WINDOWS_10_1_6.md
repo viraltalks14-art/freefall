@@ -1,31 +1,46 @@
-# Freefall — actualización visual de Windows (base 10.1.5)
+# Freefall — rediseño visual de Windows (base 10.1.5)
 
-Esta entrega actualiza la presentación de escritorio sin cambiar el protocolo del agente ni la lógica de automatización.
+## Alcance
 
-## Cambios
+Esta entrega cambia la presentación de la aplicación Windows. Parte del ZIP original `Freefall-Windows-10_1_6` y conserva el código Python del agente, el protocolo y las pruebas de esa base. No incorpora las modificaciones experimentales de lógica que aparecieron en el ZIP de rediseño anterior.
 
-- Ventana principal reorganizada en una composición oscura de escritorio: navegación lateral, conversación, compositor de instrucciones, estado del sistema y acciones rápidas.
-- Jerarquía tipográfica, superficies, bordes, espaciado y colores unificados.
-- Indicador de estado vinculado al estado real del agente (`Iniciando`, `Preparado`, `Trabajando`, `Error`, `Detenido`).
-- Cápsula flotante rediseñada con esfera luminosa, estado, último mensaje, campo de instrucciones y accesos para detener, abrir el centro de control o reducir a esfera.
-- Conservados los controles de voz, F9, Ctrl+Alt+Q, historial, actividad, deshacer y el interruptor de control.
+## Interfaz
 
-## Archivos modificados
+- Ventana principal de 1120 × 720 con navegación lateral y paneles para conversación, instrucciones, estado y acciones rápidas.
+- Cápsula flotante independiente, siempre encima de las demás ventanas, con estado real, último mensaje, entrada rápida, detener, abrir el centro de control y reducirse a esfera.
+- Esfera con color según el estado y animación solo mientras el agente trabaja.
+- Selección de zona de pantalla restaurada mediante el botón «Señalar zona».
+- La ventana principal no se mantiene encima de las aplicaciones mientras el agente actúa; la cápsula sigue siendo flotante. Esto evita que el panel principal tape la aplicación que Freefall necesita controlar.
+
+## Funciones conservadas
+
+- Envío de instrucciones por texto.
+- Voz y atajo global F9; conversación y respuesta hablada.
+- Detención mediante botón y Ctrl+Alt+Q.
+- Historial, actividad, deshacer última acción e interruptor de control.
+- Marcador visual en pantalla y exclusión de las ventanas de Freefall de las capturas.
+
+No se han añadido paneles funcionales de proyectos, memoria ni configuración avanzada: la base original no expone esas secciones como pantallas independientes. No se muestran como botones ficticios.
+
+## Archivos de código modificados
 
 - `clients/windows/packaging/Freefall.cs`
 - `clients/windows/packaging/Ui.cs`
 - `clients/windows/packaging/Capsule.cs`
 
-No se han modificado el agente Python, el cliente Rust, proveedores, permisos, política de riesgo, almacenamiento ni el workflow de compilación.
+También se incluye este informe. No se modifican Python, Rust, el protocolo, las reglas de riesgo ni las pruebas del agente.
 
 ## Versión y compilación
 
-Se conserva la versión interna `10.1.5` que ya declara el proyecto. El nombre de esta entrega identifica el rediseño visual, pero no se ha cambiado parcialmente la versión del producto porque eso exigiría alinear también manifiestos, protocolo y archivos de bloqueo.
+Se conserva la versión interna `10.1.5` que declara la base del proyecto. El nombre del ZIP identifica la entrega visual; no se ha cambiado parcialmente la versión del producto.
 
-Para crear el MSI, sube el contenido de `Freefall/` al repositorio y ejecuta el workflow existente **Actions → windows-msi → Run workflow**. El workflow compila el cliente, ejecuta las pruebas y genera el MSI como artefacto `freefall-msi` solo si todos los pasos obligatorios terminan correctamente.
+## Verificación realizada
 
-## Verificación realizada en este entorno
+- `python -m compileall -q src/freefall tests`: correcto.
+- Pruebas de empaquetado estáticas disponibles en este entorno: **23 passed, 1 skipped, 1 deselected**. La prueba omitida por selección importa `mcp`, que no está instalado aquí; la prueba omitida por plataforma requiere `cmd.exe`.
+- Auditoría de diferencias: únicamente los tres archivos C# anteriores y este informe difieren del ZIP original.
 
-- `python -m compileall -q src/freefall`: correcto.
-- `tests/test_windows_msi_python.py` y `tests/test_windows_msi_installer.py`: 23 pruebas superadas y 1 omitida; se excluyó una prueba que requiere el paquete `mcp`, no instalado en este entorno.
-- No se ha compilado `Freefall.exe` ni el MSI aquí: este entorno no dispone del compilador .NET de Windows ni de WiX. La compilación e instalación reales quedan para el workflow de Windows.
+## Limitaciones pendientes
+
+- No hay compilador C# de Windows, WiX ni runtime Windows en este entorno. Por tanto, `Freefall.exe`, el MSI, el escalado/DPI, los clics y las animaciones **no están compilados ni probados en Windows**.
+- La suite Python completa y el workflow `windows-msi` no se han certificado en esta entrega. El run #9 sobre la rama anterior falló en `All Python tests` (223 failed); ese resultado no verifica esta copia UI-only, que restaura la base Python original. Antes de instalarla hay que volver a ejecutar el workflow y revisar su resultado.

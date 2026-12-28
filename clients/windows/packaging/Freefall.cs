@@ -301,7 +301,8 @@ partial class App : Form {
     if (Revoked()) { queued.Clear(); Say("El control del escritorio está desactivado."); return; }
     Say((voice ? "Tú (voz): " : "Tú: ") + text); control.Text = "● Compartiendo PANTALLA COMPLETA con ChatGPT"; control.ForeColor = Color.Red;
     stopped = false; busy = true; State("Trabajando");
-    TopMost = true;
+    // The floating Capsule is TopMost; keep the main window behind target apps while the agent acts.
+    TopMost = false;
     if (lastOther != IntPtr.Zero) Focus(lastOther);  // never leave the keyboard on Freefall
     try { input.WriteLine(json.Serialize(new Dict { { "type", "task" }, { "text", text }, { "voice", voice } })); }
     catch (IOException e) { Finish("Error", e.Message); }

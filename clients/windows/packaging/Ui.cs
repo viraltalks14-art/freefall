@@ -133,7 +133,7 @@ partial class App {
     Controls.Clear();
     BackColor = Back; ForeColor = Ink; Font = new Font("Segoe UI", 9f);
     ClientSize = new Size(1120, 720); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
-    StartPosition = FormStartPosition.CenterScreen; Text = "Freefall"; TopMost = true;
+    StartPosition = FormStartPosition.CenterScreen; Text = "Freefall"; TopMost = false;
 
     var root = new Panel { Dock = DockStyle.Fill, BackColor = Back };
     Controls.Add(root);
@@ -198,6 +198,17 @@ partial class App {
     converse.FlatAppearance.CheckedBackColor = Color.FromArgb(47, 91, 128);
     PutIn(composer, speakBox, 290, 116, 145, 34); speakBox.Text = "Respuesta hablada"; speakBox.ForeColor = Ink; speakBox.BackColor = Raised; speakBox.Font = new Font("Segoe UI", 8.5f);
     speakBox.FlatStyle = FlatStyle.Flat; speakBox.FlatAppearance.BorderSize = 0; speakBox.Cursor = Cursors.Hand;
+    var zone = new Button { Text = "Señalar zona" };
+    PutIn(composer, zone, 443, 116, 99, 34); StyleButton(zone, false, false);
+    zone.Click += delegate {
+      Hide();
+      using (var picker = new Picker()) {
+        if (picker.ShowDialog() == DialogResult.OK && picker.Picked.Width > 5 && picker.Picked.Height > 5)
+          region = picker.Picked;
+      }
+      Show();
+      if (!region.IsEmpty) Say("Zona señalada: se usará en tu próxima instrucción.");
+    };
     micState.AutoSize = false; micState.SetBounds(17, 160, 525, 26); micState.Font = new Font("Segoe UI", 8.5f); micState.ForeColor = Muted;
     PutIn(composer, micState, 17, 160, 525, 26);
 

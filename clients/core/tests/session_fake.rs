@@ -278,8 +278,14 @@ fn queries_never_read_other_apps_and_confirmations_do_not_exist() {
         "confirm.request",
         json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
     );
-    c.pump(T).unwrap();
-    assert!(brain.idle(), "the client must not reply to removed confirmation events");
+    assert!(
+        c.pump(T).is_err(),
+        "removed confirmation requests must be rejected"
+    );
+    assert!(
+        brain.idle(),
+        "the client must not reply to removed confirmation events"
+    );
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
     assert_eq!(

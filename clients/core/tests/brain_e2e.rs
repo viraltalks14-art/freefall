@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{BrainEvent, Mode};
-use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 
@@ -306,10 +305,10 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
         binding: APP,
         name: "FixtureApp".into(),
     };
-    // This client reports no keyboard focus and cannot approve (Deny). The
-    // demo clicks the text field under (640, 360) and types a phrase with
-    // spaces: the click names the focus (a "field"), so nothing asks.
-    assert_eq!(cfg.confirm, ConfirmPolicy::Deny);
+    // V10.1 has no confirmation protocol or client-side confirmation policy.
+    // The demo clicks the text field under (640, 360) and types a phrase with
+    // spaces: the click names the focus (a "field"), so the command can run
+    // without introducing a confirmation round-trip.
     let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
     let mut c = Client::new(cfg, t, backends);
     c.start(Duration::from_secs(5)).unwrap();

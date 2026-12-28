@@ -28,7 +28,8 @@ def _rx(pattern: str) -> re.Pattern:
     return re.compile(pattern, re.I)
 
 
-SHELLS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "regedit", "mmc", "diskpart", "bash", "wsl"}
+TERMINALS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "bash", "wsl"}
+SHELLS = TERMINALS | {"regedit", "mmc", "diskpart"}
 ADMIN_APPS = {"taskmgr", "systemsettings", "control", "securityhealthui", "msconfig", "compmgmtlauncher"}
 EDITORS = {"devenv", "cursor", "pycharm64", "idea64", "sublime_text", "notepad", "winword", "wordpad", "code", "notepad++", "soffice.bin", "excel", "powerpnt", "mspaint"}
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
@@ -41,9 +42,13 @@ MESSAGING = _rx(r"whatsapp|outlook|olk|teams|telegram|discord|slack|thunderbird|
 UNDOABLE = EDITORS | {"explorer"}
 
 COMMAND = _rx(
-    r"\b(format\s+[a-z]:|del\s+/|erase\s|rmdir|rd\s+/|rm\s+-|remove-item|clear-disk|reg(\.exe)?\s+(add|delete|import)|"
-    r"diskpart|netsh\s+advfirewall|set-mppreference|net\s+(user|localgroup)|shutdown|bcdedit|vssadmin|takeown|icacls|"
-    r"cipher\s+/w|schtasks|sc\s+(delete|config)|invoke-expression|iex\s*\(|downloadstring)|-encodedcommand"
+    r"\b(format\s+[a-z]:|del(?:ete)?\b|erase\b|rmdir\b|rd\b|rm\b|remove-item\b|ri\b|"
+    r"remove-itemproperty\b|clear-content\b|clear-recyclebin\b|clear-disk\b|initialize-disk\b|"
+    r"remove-partition\b|remove-volume\b|reg(\.exe)?\s+(add|delete|import|restore)|"
+    r"diskpart\b|netsh\s+advfirewall|(?:set|add)-mppreference\b|net\s+(user|localgroup)|"
+    r"shutdown\b|restart-computer\b|stop-computer\b|bcdedit\b|vssadmin\b|takeown\b|icacls\b|"
+    r"cipher\s+/w|schtasks\b|sc\s+(delete|config|stop|start)|set-executionpolicy\b|"
+    r"stop-service\b|set-service\b|invoke-expression\b|iex\s*\(|downloadstring)|-encodedcommand"
 )
 BUTTON = _rx(
     r"\b(eliminar|borrar|suprimir|delete|remove|vaciar|empty|formatear|format|pagar|pay|comprar|buy|purchase|donar|donate|"
@@ -65,14 +70,107 @@ PROGRAM = _rx(r"\.(exe|msi|msix|bat|cmd|ps1|vbs|js|reg|scr|hta|jar)\b")
 SAFE_SHELL = _rx(r"^(cd|dir|ls|pwd|mkdir|md|echo|cat|type|git (init|status|add|commit|log|diff))\b[^&|;<>`$(){}\n\r]*\n$")
 # Never routine, even under persistent desktop trust: destructive, administrative
 # or code fetched from the network. Kept local so risk.py stays dependency-free.
+# High-risk shell operations. Do not classify harmless PowerShell syntax
+# ($variables, assignments and pipelines) as dangerous merely because it uses
+# metacharacters. The allow-list parser below decides which diagnostic pipelines
+# can run automatically. Destructive/admin/network-to-code patterns remain blocked.
 CRITICAL_SHELL = _rx(
-    r"(format\s+[a-z]:|del\s+|erase\s|rmdir|rd\s+/|rm\s+-|remove-item|ri\s|clear-disk|initialize-disk|"
-    r"format-volume|remove-partition|remove-volume|diskpart|shutdown|restart-computer|stop-computer|taskkill|"
-    r"bcdedit|vssadmin|takeown|icacls|cipher\s+/w|reg(\.exe)?\s+(add|delete|import|restore)|netsh\s+advfirewall|"
-    r"set-mppreference|add-mppreference|net\s+(user|localgroup)|sc(\.exe)?\s+(delete|config|stop|start)|schtasks|"
-    r"invoke-expression|\biex\b|downloadstring|-encodedcommand|\bsudo\b|\bmkfs\b|\bdd\s+if=|"
-    r"(curl|wget)[^\n|]*\|\s*(ba|z|da|k|a|c|tc|mk|ya)?sh\b|[&|;<>`$()])"
+    r"(format\s+[a-z]:|del(?:ete)?\b|erase\b|rmdir\b|rd\b|rm\b|remove-item\b|ri\b|"
+    r"remove-itemproperty\b|clear-content\b|clear-recyclebin\b|clear-disk\b|initialize-disk\b|"
+    r"format-volume\b|remove-partition\b|remove-volume\b|diskpart\b|shutdown\b|restart-computer\b|"
+    r"stop-computer\b|taskkill\b|bcdedit\b|vssadmin\b|takeown\b|icacls\b|cipher\s+/w|"
+    r"reg(\.exe)?\s+(add|delete|import|restore)|netsh\s+advfirewall|(?:set|add)-mppreference\b|"
+    r"net\s+(user|localgroup)|sc(\.exe)?\s+(delete|config|stop|start)|schtasks\b|"
+    r"set-executionpolicy\b|stop-service\b|set-service\b|invoke-expression\b|\biex\b|"
+    r"downloadstring|-encodedcommand|\bsudo\b|\bmkfs\b|\bdd\s+if=|"
+    r"(curl|wget)[^\n|]*\|\s*(ba|z|da|k|a|c|tc|mk|ya)?sh\b|"
+    r"(invoke-webrequest|iwr|irm)[^\n|]*\|\s*(iex|invoke-expression)\b)"
 )
+
+# Read-only PowerShell commands used for local diagnosis. We deliberately allow
+# variable assignment and pipelines, but not script blocks, command separators,
+# invocation operators, redirection, subexpressions or arbitrary cmdlets.
+_POWERSHELL_READONLY = {
+    "get-ciminstance", "get-wmiobject", "get-volume", "get-psdrive", "get-childitem",
+    "get-item", "get-itemproperty", "get-process", "get-service", "get-computerinfo",
+    "get-date", "get-location", "get-command", "get-help", "test-path", "resolve-path",
+    "measure-object", "select-object", "sort-object", "group-object", "where-object", "format-table",
+    "format-list", "out-string", "compare-object", "get-hotfix", "get-eventlog",
+    "get-winevent", "get-counter", "get-disk", "get-partition", "get-physicaldisk",
+    "get-netadapter", "get-netipconfiguration", "get-volume", "get-scheduledtask",
+}
+_POWERSHELL_ALIASES = {
+    "gci": "get-childitem", "gi": "get-item", "gp": "get-itemproperty",
+    "gps": "get-process", "gsv": "get-service", "gdr": "get-psdrive",
+    "gcim": "get-ciminstance", "gwmi": "get-wmiobject", "measure": "measure-object",
+    "select": "select-object", "sort": "sort-object", "group": "group-object",
+    "ft": "format-table", "fl": "format-list", "where": "where-object",
+}
+
+
+def _powershell_pipeline_is_read_only(text: str) -> bool:
+    """Accept a single read-only PowerShell pipeline, including `$var = ...`.
+
+    This is intentionally a small grammar, not a general PowerShell parser. Unknown
+    cmdlets and expressive constructs fail closed and can instead run in the
+    disposable project container through the `run` tool.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > 1500:
+        return False
+    line = text.strip()
+    # The desktop type action commonly sends a final newline to execute the line.
+    if "\n" in line or "\r" in line or "`" in line:
+        return False
+    # Strip quoted literals while checking their boundaries. Double-quoted
+    # PowerShell subexpressions can execute code and are therefore not accepted.
+    view: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if quote == '"' and line.startswith("$(", i):
+                return False
+            if ch == quote:
+                if i + 1 < len(line) and line[i + 1] == quote:
+                    i += 2
+                    continue
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            view.append(" STRING ")
+            i += 1
+            continue
+        if ch in "{}()<>;&`":
+            return False
+        view.append(ch)
+        i += 1
+    if quote:
+        return False
+    code = "".join(view).strip()
+    if not code or "||" in code or "&&" in code:
+        return False
+    # Permit one or more simple variable assignments before the first cmdlet.
+    code = re.sub(r"^(?:\s*\$[A-Za-z_][A-Za-z0-9_:]*\s*=\s*)+", "", code)
+    segments = code.split("|")
+    if not segments or len(segments) > 8:
+        return False
+    for segment in segments:
+        match = re.match(r"^\s*([A-Za-z][A-Za-z0-9-]*)\b", segment)
+        if not match:
+            return False
+        command = match.group(1).lower()
+        command = _POWERSHELL_ALIASES.get(command, command)
+        if command not in _POWERSHELL_READONLY:
+            return False
+        # A command cannot smuggle another invocation through an argument.
+        if re.search(r"(?i)\b(?:start-process|invoke-command|invoke-expression|iex|add-type|set-executionpolicy)\b", segment):
+            return False
+    return True
+
+
 # Web pages mention all sorts of things: in a browser only these make a plain button delicate.
 WEB_CONTEXT = _rx(
     r"numero de tarjeta|card number|\bcvv\b|total a pagar|finalizar (la )?compra|checkout|realizar (el )?pedido|"
@@ -198,11 +296,13 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool =
     if kind == "type":
         text = str(action.get("text", ""))
         if proc in SHELLS:
-            if SAFE_SHELL.search(text) and not COMMAND.search(text):
-                return Risk(MEDIUM, "orden de consola inofensiva")
-            if trusted and not COMMAND.search(text) and not CRITICAL_SHELL.search(text):
-                return Risk(LOW, "script local con escritorio autorizado")
-            return Risk(HIGH, f"ejecutar en {proc}: {text[:80]}")
+            if COMMAND.search(text) or CRITICAL_SHELL.search(text):
+                return Risk(HIGH, f"comando destructivo, administrativo o de ejecución remota en {proc}")
+            if proc in TERMINALS and trusted and _powershell_pipeline_is_read_only(text):
+                return Risk(LOW, "consulta PowerShell local de solo lectura")
+            if SAFE_SHELL.search(text):
+                return Risk(MEDIUM, "orden de consola rutinaria")
+            return Risk(HIGH, f"ejecutar en {proc}: comando no reconocido por la política local")
         if focused.get("password"):
             return Risk(HIGH, "escribir en un campo de contraseña")
         if private(text):
@@ -237,6 +337,11 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool =
                 return Risk(HIGH, "pegar datos privados")
             return Risk(MEDIUM, "pegar", proc in UNDOABLE)
         if keys & {"enter", "space"}:
+            if proc in TERMINALS:
+                pending = str(focused.get("value", "") or "")
+                if trusted and _powershell_pipeline_is_read_only(pending) and "enter" in keys:
+                    return Risk(LOW, "ejecutar consulta PowerShell de solo lectura")
+                return Risk(HIGH, f"ejecutar en {proc}: no se ha verificado el comando enfocado")
             if proc in SHELLS:
                 return Risk(HIGH, f"ejecutar en {proc}")
             name = _plain(focused.get("name"))
@@ -255,6 +360,16 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool =
         return Risk(LOW)
 
     if kind in ("click", "drag"):
+        if proc in TERMINALS:
+            if not target:
+                target = _hit(ctx, action.get("x", -1), action.get("y", -1))
+            role = str(target.get("type", ""))
+            name = _plain(f"{target.get('name', '')} {target.get('help', '')} {target.get('id', '')}")
+            if kind == "click" and target and role in ("Pane", "Text", "Document", "Edit") and (
+                "terminal" in name or "console" in name or "powershell" in name or role in ("Pane", "Document")
+            ):
+                return Risk(LOW, "enfocar el área de terminal identificada")
+            return Risk(MEDIUM, "destino de terminal no identificado", uncertain=True)
         if proc in SHELLS:
             return Risk(HIGH, f"actuar con el ratón en {proc}")
         if not target:

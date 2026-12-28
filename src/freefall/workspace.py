@@ -55,6 +55,15 @@ ALLOWED = {  # program -> (container image, allowed first argument or None)
 }
 INSTALL = {("pip", "install"), ("npm", "install"), ("npm", "ci"), ("cargo", "fetch"), ("dotnet", "restore")}
 EXECUTABLES = (".exe", ".msi", ".msix", ".appx", ".dll", ".sys", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".js", ".jse", ".hta", ".scr", ".lnk", ".reg", ".com", ".sh", ".command", ".jar", ".desktop", ".so", ".dylib", ".app", ".deb", ".rpm", ".dmg", ".iso", ".img")
+GENERATED_DIRS = {
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+    ".next", ".nuxt", ".cache", "node_modules", ".venv", "venv",
+    "target", "bin", "obj", "dist", "build", "coverage", "htmlcov",
+}
+TEMP_SUFFIXES = {".tmp", ".temp", ".dmp", ".etl", ".old", ".cache", ".part", ".crdownload", ".download"}
+TEMP_DIR_PREFIXES = ("tmp", "temp", "pip-", "npm-", "yarn-", "uv-", "rustc-", "is-", "scoped_dir")
+MAX_CLEAN_CANDIDATES = 500
+MAX_CLEAN_ENTRIES = 200_000
 
 
 def find_engine() -> list[str] | None:
@@ -496,6 +505,141 @@ class Workspace:
         text = bytes(captured).decode("utf-8", "replace")
         text = "\\n".join("[línea oculta: posible secreto]" if private(line) else line for line in text.split("\\n"))
         return proc.returncode == 0 and not why, f"código {proc.returncode} {why}\\n{text}"
+
+    @staticmethod
+    def _is_reparse(path: Path) -> bool:
+        return path.is_symlink() or bool(getattr(os.path, "isjunction", lambda _: False)(path))
+
+    @classmethod
+    def _tree_stats(cls, root: Path) -> tuple[int, int]:
+        """Return (regular file count, bytes) without traversing links/junctions."""
+        count = size = 0
+        for folder, dirs, files in os.walk(root, topdown=True, followlinks=False):
+            current = Path(folder)
+            dirs[:] = [name for name in dirs if not cls._is_reparse(current / name)]
+            for name in files:
+                item = current / name
+                if cls._is_reparse(item):
+                    continue
+                try:
+                    info = item.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not item.is_file():
+                    continue
+                count += 1
+                size += info.st_size
+                if count > MAX_CLEAN_ENTRIES:
+                    raise ValueError("la limpieza superaría el límite de elementos; reduce la carpeta objetivo")
+        return count, size
+
+    def clean_generated(self, folder: str = ".") -> str:
+        """Automatically remove only well-known generated/cache directories
+        below one project folder. Never follows links or crosses the workspace.
+        This does not touch source files, documents, .git, credentials or user folders.
+        """
+        base = self.path(folder)
+        if base == self.root or not base.is_dir() or self._is_reparse(base):
+            raise ValueError("clean_generated necesita una carpeta de proyecto dentro del workspace")
+        candidates: list[Path] = []
+        never_enter = {".git", BACKUPS.lower(), TAINT.lower(), ".freefall-browser", *SECRET_DIRS}
+        never_enter = {name.lower() for name in never_enter}
+        for current, dirs, _files in os.walk(base, topdown=True, followlinks=False):
+            current_path = Path(current)
+            kept: list[str] = []
+            for name in sorted(dirs):
+                item = current_path / name
+                if self._is_reparse(item) or name.lower() in never_enter:
+                    continue
+                if name.lower() in GENERATED_DIRS:
+                    candidates.append(item)
+                    if len(candidates) > MAX_CLEAN_CANDIDATES:
+                        raise ValueError("demasiadas carpetas generadas; limita la limpieza a un subproyecto")
+                else:
+                    kept.append(name)
+            dirs[:] = kept
+        removed = skipped = files = total_bytes = 0
+        removed_names: list[str] = []
+        for candidate in candidates:
+            relative = candidate.relative_to(self.root).as_posix()
+            checked = self.path(relative)
+            if checked != candidate or candidate == self.root or self._is_reparse(candidate):
+                skipped += 1
+                continue
+            try:
+                count, size = self._tree_stats(candidate)
+                shutil.rmtree(candidate)
+                removed += 1
+                files += count
+                total_bytes += size
+                removed_names.append(relative)
+            except (OSError, ValueError):
+                skipped += 1  # locked, oversized or malformed cache; keep working on other candidates
+        mib = total_bytes / (1024 * 1024)
+        return (f"Limpieza automática de artefactos generados: {removed} carpetas, "
+                f"{files} archivos, {mib:.1f} MiB recuperables; {skipped} omitidos. "
+                + ("Carpetas: " + ", ".join(removed_names[:20]) if removed_names else "No había cachés que limpiar."))
+
+    def clean_temp(self, older_than_days: int = 14) -> str:
+        """Clean stale, recognisably temporary items from the current user's
+        OS temp directory. Personal documents and executable installers are skipped.
+        Active/locked items and links are left untouched.
+        """
+        if isinstance(older_than_days, bool) or not isinstance(older_than_days, (int, float))                 or int(older_than_days) != older_than_days or not 7 <= older_than_days <= 365:
+            raise ValueError("older_than_days debe estar entre 7 y 365")
+        temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+        home = Path.home().resolve()
+        if temp_root == Path(temp_root.anchor) or temp_root == home or not temp_root.is_dir():
+            raise ValueError("la carpeta temporal del sistema no es válida")
+        if os.name == "nt":
+            profile_value = os.environ.get("USERPROFILE")
+            profile = Path(profile_value).resolve() if profile_value else home
+            if profile not in temp_root.parents or temp_root.name.lower() != "temp":
+                raise ValueError("la limpieza solo puede usar la carpeta Temp del usuario actual")
+        cutoff = time.time() - int(older_than_days) * 86400
+        candidates: list[Path] = []
+        for item in temp_root.iterdir():
+            name = item.name.lower()
+            if self._is_reparse(item) or any(x in name for x in ("credential", "password", "secret", "wallet", "backup", "keepass")):
+                continue
+            try:
+                info = item.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if info.st_mtime > cutoff:
+                continue
+            if item.is_file():
+                if item.suffix.lower() not in TEMP_SUFFIXES:
+                    continue
+            elif item.is_dir():
+                if not name.startswith(TEMP_DIR_PREFIXES):
+                    continue
+            else:
+                continue
+            candidates.append(item)
+            if len(candidates) >= MAX_CLEAN_CANDIDATES:
+                break
+        files = total_bytes = removed = skipped = 0
+        for item in candidates:
+            if self._is_reparse(item):
+                skipped += 1
+                continue
+            try:
+                if item.is_dir():
+                    count, size = self._tree_stats(item)
+                    shutil.rmtree(item)
+                else:
+                    info = item.stat(follow_symlinks=False)
+                    count, size = 1, info.st_size
+                    item.unlink()
+                removed += 1
+                files += count
+                total_bytes += size
+            except (OSError, ValueError):
+                skipped += 1
+        return (f"Limpieza automática de temporales antiguos (>{int(older_than_days)} días): "
+                f"{removed} elementos, {files} archivos, {total_bytes / (1024 * 1024):.1f} MiB liberados; "
+                f"{skipped} omitidos por estar protegidos o en uso.")
 
     def save_download(self, relative: str, data: bytes) -> str:
         target = self.path(relative)

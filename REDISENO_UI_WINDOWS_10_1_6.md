@@ -1,46 +1,47 @@
-# Freefall — rediseño visual de Windows (base 10.1.5)
+# Freefall 10.1.6 — interfaz Windows y autonomía controlada
 
-## Alcance
-
-Esta entrega cambia la presentación de la aplicación Windows. Parte del ZIP original `Freefall-Windows-10_1_6` y conserva el código Python del agente, el protocolo y las pruebas de esa base. No incorpora las modificaciones experimentales de lógica que aparecieron en el ZIP de rediseño anterior.
-
-## Interfaz
+## Interfaz Windows
 
 - Ventana principal de 1120 × 720 con navegación lateral y paneles para conversación, instrucciones, estado y acciones rápidas.
 - Cápsula flotante independiente, siempre encima de las demás ventanas, con estado real, último mensaje, entrada rápida, detener, abrir el centro de control y reducirse a esfera.
 - Esfera con color según el estado y animación solo mientras el agente trabaja.
-- Selección de zona de pantalla restaurada mediante el botón «Señalar zona».
-- La ventana principal no se mantiene encima de las aplicaciones mientras el agente actúa; la cápsula sigue siendo flotante. Esto evita que el panel principal tape la aplicación que Freefall necesita controlar.
+- Selección de zona de pantalla mediante «Señalar zona».
+- La ventana principal no se mantiene encima de las aplicaciones mientras el agente actúa; la cápsula sigue siendo flotante.
 
-## Funciones conservadas
+## Autonomía añadida
 
-- Envío de instrucciones por texto.
-- Voz y atajo global F9; conversación y respuesta hablada.
-- Detención mediante botón y Ctrl+Alt+Q.
-- Historial, actividad, deshacer última acción e interruptor de control.
-- Marcador visual en pantalla y exclusión de las ventanas de Freefall de las capturas.
+- Las consultas PowerShell de solo lectura reconocidas (incluidas asignaciones simples y tuberías a cmdlets de lectura como `Select-Object` y `Measure-Object`) pueden ejecutarse automáticamente cuando el control de escritorio está autorizado.
+- Las operaciones PowerShell desconocidas, scripts arbitrarios en el host, comandos destructivos y cambios administrativos siguen bloqueados.
+- La ejecución de código de proyectos se realiza con la acción `run` en Docker/Podman: contenedor desechable y sin privilegios, carpeta de proyecto limitada, `.git` y credenciales protegidos, red desactivada salvo instalaciones permitidas.
+- `clean_generated` elimina automáticamente solo carpetas regenerables conocidas dentro de un subproyecto de `Freefall Projects`.
+- `clean_temp` elimina archivos/carpetas temporales reconocibles de la carpeta Temp del usuario actual que superen el umbral (14 días por defecto), conservando elementos recientes, personales, ejecutables, protegidos o bloqueados.
+- La tecla Delete normal de Explorer puede mover una selección explícita a la Papelera sin confirmaciones rutinarias. Shift+Delete, borrado permanente de sistema y formato de discos siguen bloqueados.
+- La política central continúa bloqueando operaciones críticas, objetivos inciertos, pagos, envío de datos privados, cambios de seguridad y acciones administrativas peligrosas.
 
-No se han añadido paneles funcionales de proyectos, memoria ni configuración avanzada: la base original no expone esas secciones como pantallas independientes. No se muestran como botones ficticios.
+## Archivos de esta entrega
 
-## Archivos de código modificados
+Interfaz Windows: `clients/windows/packaging/Freefall.cs`, `Ui.cs`, `Capsule.cs`.
 
-- `clients/windows/packaging/Freefall.cs`
-- `clients/windows/packaging/Ui.cs`
-- `clients/windows/packaging/Capsule.cs`
+Autonomía y limpieza: `src/freefall/risk.py`, `actions.py`, `policy.py`, `agent.py`, `workspace.py`.
 
-También se incluye este informe. No se modifican Python, Rust, el protocolo, las reglas de riesgo ni las pruebas del agente.
+Pruebas: `tests/test_risk_shell_autonomy.py`, `tests/test_workspace_cleanup.py`, y ajustes a `tests/test_permissions.py` para que las pruebas no exijan ejecutar código arbitrario en el shell del host.
 
-## Versión y compilación
+Workflow: `.github/workflows/windows-msi-diagnostic.yml` ejecuta pruebas focalizadas de autonomía, terminal y limpieza antes de construir el MSI de diagnóstico.
 
-Se conserva la versión interna `10.1.5` que declara la base del proyecto. El nombre del ZIP identifica la entrega visual; no se ha cambiado parcialmente la versión del producto.
+## Versión
 
-## Verificación realizada
+La versión se alinea a `10.1.6` en Python, Rust/Cargo, Swift, el manifiesto de macOS y el nombre MSI predeterminado de Windows.
 
-- `python -m compileall -q src/freefall tests`: correcto.
-- Pruebas de empaquetado estáticas disponibles en este entorno: **23 passed, 1 skipped, 1 deselected**. La prueba omitida por selección importa `mcp`, que no está instalado aquí; la prueba omitida por plataforma requiere `cmd.exe`.
-- Auditoría de diferencias: únicamente los tres archivos C# anteriores y este informe difieren del ZIP original.
+## Verificación realizada en este entorno
 
-## Limitaciones pendientes
+- `python -m compileall` sobre el código Python y las nuevas pruebas: correcto.
+- Pruebas focalizadas de riesgo, terminal, limpieza, permisos, herramientas locales y agente: **todas superadas** en este entorno.
+- El YAML del workflow se puede parsear y contiene el paso de pruebas focalizadas.
+- La consulta PowerShell de almacenamiento que motivó este cambio se clasifica como lectura local de bajo riesgo.
+- `Remove-Item`, `Clear-RecycleBin`, `format c:`, apagado y cambios de Defender siguen bloqueados.
 
-- No hay compilador C# de Windows, WiX ni runtime Windows en este entorno. Por tanto, `Freefall.exe`, el MSI, el escalado/DPI, los clics y las animaciones **no están compilados ni probados en Windows**.
-- La suite Python completa y el workflow `windows-msi` no se han certificado en esta entrega. El run #9 sobre la rama anterior falló en `All Python tests` (223 failed); ese resultado no verifica esta copia UI-only, que restaura la base Python original. Antes de instalarla hay que volver a ejecutar el workflow y revisar su resultado.
+## Limitaciones
+
+- La suite Python completa no se ha certificado en esta entrega; la ejecución anterior `windows-msi #9` falló en pruebas antiguas y discrepancias de política. El workflow diagnóstico ejecuta pruebas focalizadas, no sustituye la certificación completa.
+- Este entorno no dispone de Windows, WiX ni compilador C# de Windows. La compilación de `Freefall.exe`, el MSI y las pruebas Windows reales deben verificarse en el workflow de GitHub Actions.
+- Para ejecutar proyectos automáticamente mediante `run`, el equipo debe tener Docker Desktop o Podman instalado. Si no hay motor de contenedores, Freefall no ejecuta código de proyecto en el host.

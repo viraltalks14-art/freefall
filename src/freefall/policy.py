@@ -7,8 +7,7 @@ structured outcome, never guessed from words in free text:
 - ALLOW: a normal operation (mouse, keyboard, shortcuts, opening apps,
   switching windows, browsing, searches, reading public pages, waits,
   screenshots, visual inspection, UI Automation, selecting elements, typing,
-  copy/paste, normal file work, documents, project edits, non-destructive
-  local scripts, normal forms, chained actions, full research, reading
+  copy/paste, normal file work, documents, project edits, isolated project-code execution, normal forms, chained actions, full research, reading
   results, verifying work). It runs automatically. There is no prompt.
 - BLOCK: a critical action (payment, transfer, purchase, irreversible or mass
   deletion, critical security change, private or confidential data to a third
@@ -101,7 +100,7 @@ def decide_local(action: dict, tainted: bool = False, run_allowed: bool = False)
     if problem:
         return Decision(ERROR, problem)
     kind = action["action"]
-    if tainted and kind in ("run", "remember", "forget"):
+    if tainted and kind in ("run", "clean_generated", "clean_temp", "remember", "forget"):
         return Decision(BLOCK, "había contenido hostil en esta tarea")
     if kind == "run" and not run_allowed:
         return Decision(BLOCK, "no hay aislamiento para ejecutar código: instala Docker Desktop o Podman")

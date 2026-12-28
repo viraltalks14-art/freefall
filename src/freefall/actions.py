@@ -42,6 +42,8 @@ LOCAL_SPECS: dict[str, dict[str, Any]] = {
     "read_file": {"required": {"path": "text"}, "optional": {"offset": "number"}},
     "write_file": {"required": {"path": "text", "content": "text"}, "optional": {}},
     "run": {"required": {"command": "text"}, "optional": {"folder": "text", "seconds": "number"}},
+    "clean_generated": {"required": {"folder": "text"}, "optional": {}},
+    "clean_temp": {"required": {}, "optional": {"older_than_days": "number"}},
     "remember": {"required": {"key": "text", "text": "text"}, "optional": {}},
     "recall": {"required": {"query": "text"}, "optional": {}},
     "forget": {"required": {"key": "text"}, "optional": {}},
@@ -107,6 +109,7 @@ def validate(action: Any) -> str | None:
         "read_file": {"path": 1024},
         "write_file": {"path": 1024},
         "run": {"folder": 1024},
+        "clean_generated": {"folder": 1024},
         "remember": {"key": 80, "text": 1000},
         "recall": {"query": 1000},
         "forget": {"key": 80},
@@ -164,6 +167,10 @@ def validate(action: Any) -> str | None:
             return "argumentos inválidos en run: comando demasiado largo"
         if "seconds" in action and action["seconds"] is not None and not 1 <= action["seconds"] <= 600:
             return "argumentos inválidos en run: seconds debe estar entre 1 y 600"
+    if kind == "clean_temp" and "older_than_days" in action and action["older_than_days"] is not None:
+        days = action["older_than_days"]
+        if not _is_number(days) or int(days) != days or not 7 <= days <= 365:
+            return "argumentos inválidos en clean_temp: older_than_days debe ser un entero entre 7 y 365"
     if kind == "plan" and len(action["steps"]) > 20_000:
         return "argumentos inválidos en plan: plan demasiado largo"
     if kind == "download" and len(action["url"]) > 4096:

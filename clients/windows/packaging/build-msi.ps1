@@ -34,7 +34,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python that runs pip: 3.12, or the embeddable one's major.minor.
   [string] $HostPython = "python",
-  [string] $Version = "10.1.5",
+  [string] $Version = "10.1.6",
   [string] $WixVersion = "5.0.2"
 )
 

@@ -1,20 +1,29 @@
-# Autonomía de ejecución y limpieza en Freefall
+# Autonomía de ejecución y limpieza en Freefall 10.1.6
 
-## Ejecución de código
+## Ejecución nativa en Windows
 
-- Las herramientas de proyecto `run` se ejecutan sin confirmaciones dentro de un contenedor Docker/Podman desechable y sin privilegios.
-- El contenedor solo ve la carpeta del proyecto seleccionada; el directorio `.git` y rutas con secretos se enmascaran o montan de solo lectura.
-- La red permanece desactivada salvo instalaciones de dependencias expresamente permitidas por el catálogo.
-- Los comandos PowerShell del host se limitan a una gramática pequeña de consultas locales de solo lectura (por ejemplo, `Get-CimInstance`, `Get-Volume`, `Get-PSDrive`, `Get-ChildItem`, tuberías a `Select-Object` o `Measure-Object`).
-- La terminal de Windows no ejecuta automáticamente scripts de proyecto arbitrarios: las consultas PowerShell del host son de solo lectura. El código de proyecto (Python, Node/npm, Rust/Cargo y .NET) se ejecuta mediante `run` en el contenedor aislado.
+- En Windows, `run` usa PowerShell nativo (`pwsh` o Windows PowerShell 5.1) en el contexto de la cuenta que inició Freefall. No requiere Docker ni Podman.
+- `folder` acepta rutas relativas al workspace o rutas absolutas en cualquier unidad accesible para esa cuenta.
+- Puede ejecutar diagnósticos, scripts, herramientas de desarrollo, instalaciones y modificaciones solicitadas por el usuario. La salida, el tiempo, el tamaño de salida y la parada se controlan.
+- No usa `cmd.exe` como intermediario ni construye una línea de shell del sistema: PowerShell recibe el script como un único argumento de proceso.
+- No eleva privilegios automáticamente, no omite UAC, no cambia la política de ejecución de Windows y no desactiva Defender o Firewall. Los permisos efectivos son los de la cuenta de Windows; las operaciones que requieran elevación siguen el flujo UAC normal.
+- En sistemas no Windows se conserva Docker/Podman como backend aislado. `FREEFALL_EXECUTION_MODE=container` fuerza ese modo en Windows; `FREEFALL_EXECUTION_MODE=disabled` desactiva la ejecución.
 
-## Eliminación automática
+## Política de comandos
 
-- `clean_generated` elimina automáticamente solo carpetas regenerables conocidas dentro de un subproyecto del workspace: `node_modules`, `target`, `build`, `dist`, `bin`, `obj`, `.venv`, `__pycache__`, cachés de pruebas y equivalentes. No atraviesa enlaces ni entra en `.git`, credenciales o carpetas protegidas.
-- `clean_temp` elimina archivos temporales reconocibles y antiguos (14 días por defecto) de la carpeta Temp del usuario actual. Conserva elementos recientes, ejecutables, archivos personales, credenciales y elementos bloqueados/en uso.
-- En el Explorador, la tecla **Supr/Delete** normal puede eliminar automáticamente una selección explícita moviéndola a la Papelera. **Shift+Delete** y el vaciado permanente de la Papelera siguen bloqueados.
-- No se permite el borrado masivo permanente de carpetas personales, carpetas del sistema, particiones ni archivos de otros usuarios.
+- La sintaxis de PowerShell (variables, asignaciones, tuberías, scripts y cmdlets) no es motivo de bloqueo por sí misma.
+- Los comandos nativos deben estar vinculados a una tarea solicitada por el usuario y el control local debe estar activo. El contenido externo detectado como hostil sigue impidiendo ejecución.
+- La eliminación de archivos requiere intención explícita de limpiar/eliminar en la petición del usuario y no puede apuntar a Windows o Program Files. Vaciar la Papelera requiere que el usuario mencione expresamente la Papelera.
+- La gestión de procesos, servicios, tareas programadas y valores del Registro se permite cuando la petición del usuario nombra expresamente ese objetivo y la operación.
+- Formateo, particionado, cambios de cuentas o seguridad, desactivación de protecciones, ejecución codificada/descargada y otras operaciones críticas del sistema siguen bloqueadas. Los permisos UAC y ACL de Windows nunca se eluden.
+
+## Herramientas de archivos y limpieza
+
+- `read_file` y `write_file` permanecen confinadas al workspace de Freefall Projects; para otros directorios el agente usa PowerShell nativo con rutas absolutas. Las sobreescrituras en el workspace conservan copia de seguridad.
+- `clean_generated` elimina solo directorios regenerables conocidos dentro de un subproyecto y no atraviesa enlaces ni junctions.
+- `clean_temp` elimina archivos temporales reconocibles y antiguos (14 días por defecto) de la carpeta Temp del usuario actual; conserva elementos recientes, ejecutables, archivos personales y elementos en uso.
+- En Explorer, Delete normal mueve la selección explícita a la Papelera. Shift+Delete y el vaciado permanente de la Papelera permanecen protegidos.
 
 ## Interrupción y auditoría
 
-Cada acción sigue pasando por la política local. Un destino no identificado se considera incierto; las acciones críticas siguen bloqueadas. `Detener` y la revocación del control del escritorio siguen disponibles. Las limpiezas informan de cantidad de elementos y bytes afectados.
+Cada ejecución conserva timeout, límite de salida y parada de emergencia. La política no afirma que una acción haya terminado si el proceso no devuelve un resultado satisfactorio.

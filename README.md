@@ -624,6 +624,7 @@ The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/Steelm
 ## Windows agent: projects, commands, plan and memory
 
 - Projects live in `%USERPROFILE%\Freefall Projects` (`FREEFALL_WORKSPACE` changes it). The file tools cannot leave it; overwritten files are copied to `.freefall-backup`.
-- Code runs only in a disposable Docker or Podman container that mounts one project folder. No engine, no execution. Network is on only for dependency installs, which run without install scripts and can read that project folder.
+- On Windows, the `run` tool executes PowerShell 5.1 or PowerShell 7 natively as the signed-in user, without requiring Docker/Podman. It can use absolute working directories on any drive accessible to that account; Windows ACLs and UAC still apply, and Freefall does not auto-elevate. Set `FREEFALL_EXECUTION_MODE=container` to force Docker/Podman, or `disabled` to turn command execution off. On non-Windows systems, Docker/Podman remains the isolated execution backend when available.
+- User-requested scripts, file changes, application installs, cleanup and explicitly requested process/service/registry management are evaluated by their effect and task intent, not rejected just for using PowerShell syntax. Destructive system/security operations remain protected.
 - If hostile text is detected, a `.freefall-tainted` file stops commands until you delete it.
 - `tasks.json` (plan and sources) and `memory.json` sit next to the chat history. Say "continúa" to resume.

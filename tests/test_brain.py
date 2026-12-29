@@ -139,6 +139,9 @@ def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
     scripts = ["click 99999 1\n", 'type "pay now"\ndone "x"\n']
     decider = FakeDecider({"risk": 4})
     brain, provider, backend, _ = make(scripts, decider=decider)
+    # This assertion exercises the risky verdict itself. In the default
+    # autonomous mode non-critical confirmations are intentionally waived.
+    brain.gate.confirmations = True
     result = asyncio.run(brain.run("t"))
     ctx2 = provider.calls[1]["messages"][1].content
     assert "rejected 'click 99999 1'" in ctx2

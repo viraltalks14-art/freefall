@@ -264,9 +264,23 @@ pub struct ClientState {
     pub held: Vec<String>,
     /// The target's name when it is frontmost, else null: never another app's name.
     pub frontmost_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontmost_bundle: Option<String>,
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AxFocus {
+    pub role: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cmd: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

@@ -917,9 +917,9 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other)).unwrap();
+    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other), Some("other.exe".into()), None).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
+    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP), Some("target.exe".into()), None).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
 

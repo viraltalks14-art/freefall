@@ -3,7 +3,7 @@
 
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -80,6 +80,8 @@ pub trait Input {
     fn held(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Current system pointer position for client.state.
+    fn pointer(&self) -> Point { Point { x: 0.0, y: 0.0 } }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release
     /// all` and exit. A backend whose post fails part way through also

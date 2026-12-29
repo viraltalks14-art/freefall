@@ -2776,7 +2776,7 @@ class SafetyGate:
         if unread and v.action != "deny":
             if v.action == "allow":
                 # The target could not be read: ambiguous, not proven critical.
-                return Verdict("confirm", f"target could not be inspected: {unread}", v.risk, v.decision_ms, v.backend,
+                return Verdict("confirm", f"blocked by policy: {unread}", v.risk, v.decision_ms, v.backend,
                                force=True, uncertain=True)
             return replace(v, force=True, uncertain=not v.critical)
         return v
@@ -2816,7 +2816,21 @@ class SafetyGate:
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             doubt = False  # structured: the floor is "could not establish", not "critical"
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+            safe_document_text = (
+                self.platform == "macos"
+                and cmd.verb == "type"
+                and (app or "").casefold() in DOCUMENT_APPS
+                and not has_line_break(cmd.args["text"])
+                and leaves_field_at(cmd.args["text"]) < 0
+            )
+            if (
+                not floor
+                and presses_focus(cmd)
+                and not safe_document_text
+                and not command_element(cmd)
+                and not targets
+                and not under
+            ):
                 floor = "the focused element is unknown"
                 doubt = True
             if not floor and presses_return(cmd):

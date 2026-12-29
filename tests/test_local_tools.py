@@ -141,7 +141,7 @@ class PolicyAndAgentTests(Base):
 
     def test_policy(self):
         run = {"action": "run", "command": "python -V"}
-        self.assertEqual(policy.decide_local(run).outcome, policy.BLOCK)
+        self.assertEqual(policy.decide_local(run).outcome, policy.ERROR)
         self.assertEqual(policy.decide_local(run, False, True).outcome, policy.ALLOW)
         self.assertEqual(policy.decide_local(run, True, True).outcome, policy.BLOCK)
 
@@ -156,11 +156,14 @@ class PolicyAndAgentTests(Base):
         self.assertIn("42", model.prompts[1])
         self.assertIn("imprime 42", self.memory.recall("a.py"))
 
-    def test_run_without_sandbox_is_blocked(self):
-        model = Model([{"action": "run", "command": "python -V"}])
+    def test_run_without_any_executor_is_a_technical_error(self):
         self.ws.engine = None
-        status, _ = asyncio.run(self.agent(model).run("ejecuta"))
-        self.assertEqual(status, "Detenido por seguridad")
+        self.ws.native = False
+        outcome, text = asyncio.run(self.agent(Model()).local(
+            {"action": "run", "command": "python -V"}, False, "ejecuta"
+        ))
+        self.assertEqual(outcome, policy.ERROR)
+        self.assertIn("ejecutor", text)
 
     def test_rerun_allowed_after_fixing_the_code(self):
         def write(code):

@@ -96,7 +96,7 @@ def test_cleanup_actions_are_schema_valid_and_automatic_local_tools():
 def test_project_code_runs_automatically_only_when_isolated_engine_is_available():
     action = {"action": "run", "command": "python -m pytest", "folder": "web"}
     assert policy.decide_local(action, run_allowed=True).outcome == policy.ALLOW
-    assert policy.decide_local(action, run_allowed=False).outcome == policy.BLOCK
+    assert policy.decide_local(action, run_allowed=False).outcome == policy.ERROR
 
 
 def test_agent_executes_clean_tools_as_automatic_local_actions(tmp_path):
@@ -118,3 +118,73 @@ def test_agent_executes_clean_tools_as_automatic_local_actions(tmp_path):
     assert outcome == policy.ALLOW
     assert "1 carpetas" in result
     assert not (project / "build").exists()
+
+
+def test_native_windows_executor_accepts_absolute_folders_without_container(tmp_path, monkeypatch):
+    ws = Workspace(tmp_path / "projects", engine=[], native=True)
+    external = tmp_path / "outside-project"
+    external.mkdir()
+    captured = {}
+
+    monkeypatch.setattr("freefall.workspace.shutil.which", lambda name: "powershell.exe" if name in {"pwsh", "powershell.exe", "powershell"} else None)
+
+    def fake_execute(args, name, timeout, active, cwd=None):
+        captured.update(args=args, name=name, timeout=timeout, cwd=cwd)
+        return True, "código 0\nVolume C:"
+
+    monkeypatch.setattr(ws, "_execute", fake_execute)
+    ok, output = ws.run("Get-Volume | Select-Object DriveLetter, SizeRemaining", str(external), 30)
+
+    assert ok and "Volume C:" in output
+    assert captured["cwd"] == external
+    assert captured["name"] is None
+    assert captured["args"][0] == "powershell.exe"
+    assert "-NoProfile" in captured["args"]
+    assert "Get-Volume | Select-Object DriveLetter, SizeRemaining" in captured["args"][-1]
+
+
+def test_native_executor_is_available_without_docker_or_podman(tmp_path):
+    ws = Workspace(tmp_path / "projects", engine=[], native=True)
+    assert ws.execution_available
+    assert ws.native
+    assert ws.engine == []
+
+
+def test_native_executor_keeps_absolute_path_validation(tmp_path):
+    ws = Workspace(tmp_path / "projects", engine=[], native=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    assert ws.execution_folder(str(outside)) == outside
+    with pytest.raises(ValueError):
+        ws.execution_folder(str(outside / "missing"))
+
+
+def test_agent_local_run_uses_native_executor_without_container(tmp_path, monkeypatch):
+    ws = Workspace(tmp_path / "projects", engine=[], native=True)
+    external = tmp_path / "outside"
+    external.mkdir()
+    captured = {}
+    monkeypatch.setattr("freefall.workspace.shutil.which", lambda name: "powershell.exe" if name in {"pwsh", "powershell.exe", "powershell"} else None)
+
+    def fake_execute(args, name, timeout, active, cwd=None):
+        captured["args"], captured["cwd"] = args, cwd
+        return True, "código 0\nC: 100 GB libres"
+
+    monkeypatch.setattr(ws, "_execute", fake_execute)
+
+    class Model:
+        async def stream(self, messages, images=()):
+            yield ""
+
+    async def window(message):
+        return {"ok": True}
+
+    agent = Agent(Model(), window, workspace=ws, active=lambda: True)
+    outcome, result = asyncio.run(agent.local(
+        {"action": "run", "command": "Get-Volume | Select-Object DriveLetter, SizeRemaining", "folder": str(external)},
+        False, "investiga el almacenamiento de mi ordenador"
+    ))
+    assert outcome == policy.ALLOW
+    assert "100 GB libres" in result
+    assert captured["cwd"] == external
+    assert "Get-Volume" in captured["args"][-1]

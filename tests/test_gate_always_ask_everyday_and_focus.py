@@ -470,3 +470,15 @@ def test_return_after_a_refused_password_field_asks(monkeypatch, key):
             assert "denied" in out[0], out
 
     run(go())
+
+
+def test_plain_text_is_allowed_in_a_known_document_app_without_ax_focus():
+    cmd = line('type "hello world"')
+    result = verdict(gate("macos"), cmd, app="com.apple.textedit")
+    assert result.action == "allow", result
+
+
+def test_plain_text_with_unknown_focus_stays_uncertain():
+    cmd = line('type "hello world"')
+    result = verdict(gate("macos"), cmd)
+    assert result.action == "deny" and result.uncertain

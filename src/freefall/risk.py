@@ -30,6 +30,10 @@ def _rx(pattern: str) -> re.Pattern:
 
 TERMINALS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "bash", "wsl"}
 SHELLS = TERMINALS | {"regedit", "mmc", "diskpart"}
+TERMINAL_OPEN_NAMES = {
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "wt", "wt.exe", "windowsterminal", "windowsterminal.exe",
+}
 ADMIN_APPS = {"taskmgr", "systemsettings", "control", "securityhealthui", "msconfig", "compmgmtlauncher"}
 EDITORS = {"devenv", "cursor", "pycharm64", "idea64", "sublime_text", "notepad", "winword", "wordpad", "code", "notepad++", "soffice.bin", "excel", "powerpnt", "mspaint"}
 BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
@@ -66,7 +70,7 @@ ASKED = _rx(r"\b(envi|mand|respond|contest|escrib|publi|compart|dile|send|reply|
 ATTACHED = _rx(r"quitar (el )?(archivo )?adjunto|remove attachment|archivo adjuntado")
 DOCUMENT = _rx(r"\.(pdf|docx?|xlsx?|pptx?|zip|csv|txt|jpe?g|png|kdbx|pem|key)\b")
 PROGRAM = _rx(r"\.(exe|msi|msix|bat|cmd|ps1|vbs|js|reg|scr|hta|jar)\b")
-# Shell lines that only look around or create things. Anything that runs code is not here.
+# Kept for legacy callers; native shell commands are classified by effect below.
 SAFE_SHELL = _rx(r"^(cd|dir|ls|pwd|mkdir|md|echo|cat|type|git (init|status|add|commit|log|diff))\b[^&|;<>`$(){}\n\r]*\n$")
 # Never routine, even under persistent desktop trust: destructive, administrative
 # or code fetched from the network. Kept local so risk.py stays dependency-free.
@@ -107,13 +111,80 @@ _POWERSHELL_ALIASES = {
     "ft": "format-table", "fl": "format-list", "where": "where-object",
 }
 
+# Native host commands are evaluated in the signed-in user's Windows token.
+# Routine filesystem/programming/administration work is allowed when it is part
+# of the user's task. Irreversible platform/security operations remain blocked.
+_DELETE_COMMAND = _rx(r"\b(?:del(?:ete)?|erase|rd|rmdir|rm|rmtree|unlink|remove|remove-item|ri|clear-content|clear-recyclebin)\b")
+_DELETE_INTENT = _rx(r"\b(?:elimin\w*|borr\w*|limpi\w*|liber\w*|vac\w*|remove|delete|clean|empty|uninstall|desinstal\w*)\b")
+_SYSTEM_CRITICAL_COMMAND = _rx(
+    r"\b(?:format\s+[a-z]:|diskpart|clear-disk|initialize-disk|format-volume|remove-partition|remove-volume|"
+    r"shutdown|restart-computer|stop-computer|bcdedit|vssadmin|takeown|icacls|cipher\s+/w|"
+    r"reg(?:\.exe)?\s+(?:import|restore)|netsh\s+advfirewall|(?:set|add)-mppreference|"
+    r"net\s+(?:user|localgroup)|sc(?:\.exe)?\s+(?:delete|config|stop|start)|"
+    r"set-executionpolicy|invoke-expression|\biex\b|downloadstring|"
+    r"-encodedcommand|\bsudo\b|\bmkfs\b|\bdd\s+if=|"
+    r"(?:curl|wget)[^\n|]*\|\s*(?:ba|z|da|k|a|c|tc|mk|ya)?sh\b|"
+    r"(?:invoke-webrequest|iwr|irm)[^\n|]*\|\s*(?:iex|invoke-expression)\b)"
+)
+_ADMIN_MANAGEMENT_COMMAND = _rx(
+    r"\b(?:schtasks|taskkill|stop-process|stop-service|restart-service|set-service|"
+    r"new-itemproperty|set-itemproperty|remove-itemproperty|reg(?:\.exe)?\s+(?:add|delete))\b"
+)
+_ADMIN_MANAGEMENT_INTENT = _rx(
+    r"\b(?:gestiona\w*|administra\w*|deten\w*|para\w*|finaliza\w*|cierra\w*|mata\w*|"
+    r"reinicia\w*|inicia\w*|configura\w*|modifica\w*|cambia\w*|edita\w*|crea\w*|"
+    r"programa\w*|elimina\w*|borra\w*|manage\w*|stop\w*|restart\w*|start\w*|"
+    r"configure\w*|modify\w*|change\w*|edit\w*|create\w*|delete\w*|kill\w*|schedule\w*)"
+    r"\s+(?:el\s+|la\s+|un\s+|una\s+)?(?:proceso\w*|servicio\w*|registro(?: de windows)?|registry|"
+    r"tarea(?:s)? programada(?:s)?|scheduled task(?:s)?|task scheduler|usuario(?:s)? local(?:es)?|"
+    r"cuenta(?:s)? local(?:es)?|local user(?:s)?|local account(?:s)?|grupo(?:s)? local(?:es)?|local group(?:s)?)"
+)
+_RECYCLE_INTENT = _rx(r"\b(?:papelera|recycle\s+bin|recyclebin)\b")
+_SYSTEM_PATH = _rx(r"(?:%windir%|%systemroot%|%programdata%|\$env:(?:windir|systemroot|programfiles|programdata)|[a-z]:\\windows(?:\\|$)|[a-z]:\\program files(?: \(x86\))?(?:\\|$)|[a-z]:\\programdata(?:\\|$))")
+
+
+def classify_shell_command(text: str, task: str = "", *, trusted: bool = False,
+                           tainted: bool = False) -> Risk:
+    """Classify a user-requested host shell command by effect, not syntax.
+
+    PowerShell variables, pipelines, scripts and ordinary file modifications
+    are not dangerous merely because they are executable. Destructive file
+    commands require explicit delete/cleanup intent in the user's task and may
+    not target Windows or Program Files. System-wide security/disk/account
+    operations and downloaded/encoded execution remain blocked.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > 16_000:
+        return Risk(HIGH, "comando vacío o fuera de límites")
+    if not trusted:
+        return Risk(HIGH, "el control del escritorio está revocado")
+    if not task or not str(task).strip():
+        return Risk(HIGH, "el comando no está vinculado a una tarea solicitada por el usuario")
+    if tainted:
+        return Risk(HIGH, "la tarea contiene instrucciones procedentes de contenido no confiable")
+    task_text = _plain(task)
+    if (_SYSTEM_CRITICAL_COMMAND.search(text)
+            or re.search(r"(?i)(?:^|\s)-(?:encodedcommand|enc|ec)\b", text)
+            or re.search(r"(?i)\.Kill\s*\(", text)):
+        return Risk(HIGH, "operación crítica de sistema o seguridad")
+    if _ADMIN_MANAGEMENT_COMMAND.search(text) and not _ADMIN_MANAGEMENT_INTENT.search(task_text):
+        return Risk(HIGH, "la tarea no solicita expresamente gestionar ese proceso, servicio, registro o tarea programada")
+    if re.search(r"(?i)\bclear-recyclebin\b", text) and not _RECYCLE_INTENT.search(task_text):
+        return Risk(HIGH, "vaciar la Papelera requiere que el usuario lo solicite expresamente")
+    if _DELETE_COMMAND.search(text):
+        if not _DELETE_INTENT.search(task_text):
+            return Risk(HIGH, "la tarea no solicita explícitamente eliminar o limpiar archivos")
+        if _SYSTEM_PATH.search(text):
+            return Risk(HIGH, "el comando apunta a directorios críticos de Windows")
+    return Risk(LOW, "comando ejecutado en el contexto del usuario autorizado")
+
 
 def _powershell_pipeline_is_read_only(text: str) -> bool:
     """Accept a single read-only PowerShell pipeline, including `$var = ...`.
 
-    This is intentionally a small grammar, not a general PowerShell parser. Unknown
-    cmdlets and expressive constructs fail closed and can instead run in the
-    disposable project container through the `run` tool.
+    This narrow grammar provides a fast, stronger LOW-risk label for common
+    diagnostics. Commands outside it are still assessed by
+    ``classify_shell_command``; they are not rejected merely for using PowerShell
+    syntax, scripts or pipelines.
     """
     if not isinstance(text, str) or not text.strip() or len(text) > 1500:
         return False
@@ -283,6 +354,16 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool =
             if what not in task and (private(what) or EMAIL.search(query)):
                 return Risk(HIGH, "la dirección web puede enviar datos privados")
             return Risk(LOW, "consulta")
+        # Opening an interactive shell by its exact app name/path is routine;
+        # any command-line arguments and all other executables stay restricted.
+        terminal_name = what.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if terminal_name in TERMINAL_OPEN_NAMES:
+            return Risk(LOW, "abrir terminal interactiva")
+        if re.search(
+            r"(?i)(?:^|[\\/])(?:cmd|powershell|pwsh|wt|windowsterminal)(?:\.exe)?\s+\S",
+            what,
+        ):
+            return Risk(HIGH, f"abrir o ejecutar {what}")
         if RISKY_OPEN.search(_plain(what)) or OWN.search(what):
             return Risk(HIGH, f"abrir o ejecutar {what}")
         return Risk(LOW)
@@ -296,13 +377,9 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool =
     if kind == "type":
         text = str(action.get("text", ""))
         if proc in SHELLS:
-            if COMMAND.search(text) or CRITICAL_SHELL.search(text):
-                return Risk(HIGH, f"comando destructivo, administrativo o de ejecución remota en {proc}")
-            if proc in TERMINALS and trusted and _powershell_pipeline_is_read_only(text):
+            if proc in TERMINALS and trusted and not tainted and bool(task.strip()) and _powershell_pipeline_is_read_only(text):
                 return Risk(LOW, "consulta PowerShell local de solo lectura")
-            if SAFE_SHELL.search(text):
-                return Risk(MEDIUM, "orden de consola rutinaria")
-            return Risk(HIGH, f"ejecutar en {proc}: comando no reconocido por la política local")
+            return classify_shell_command(text, task, trusted=trusted, tainted=tainted)
         if focused.get("password"):
             return Risk(HIGH, "escribir en un campo de contraseña")
         if private(text):
@@ -339,9 +416,9 @@ def _classify(action: dict, ctx: dict, task: str, tainted: bool, trusted: bool =
         if keys & {"enter", "space"}:
             if proc in TERMINALS:
                 pending = str(focused.get("value", "") or "")
-                if trusted and _powershell_pipeline_is_read_only(pending) and "enter" in keys:
-                    return Risk(LOW, "ejecutar consulta PowerShell de solo lectura")
-                return Risk(HIGH, f"ejecutar en {proc}: no se ha verificado el comando enfocado")
+                if "enter" in keys:
+                    return classify_shell_command(pending, task, trusted=trusted, tainted=tainted)
+                return Risk(HIGH, f"ejecutar en {proc}: no se ha identificado la tecla")
             if proc in SHELLS:
                 return Risk(HIGH, f"ejecutar en {proc}")
             name = _plain(focused.get("name"))

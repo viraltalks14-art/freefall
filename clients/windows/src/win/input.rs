@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{Mode, Point};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, VARIANT_TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -787,6 +787,12 @@ impl Input for WinInput {
 
     fn held(&self) -> Vec<String> {
         self.held.names()
+    }
+
+    fn pointer(&self) -> Point {
+        let mut p = POINT::default();
+        if unsafe { GetCursorPos(&mut p) }.is_ok() { Point { x: p.x as f64, y: p.y as f64 } }
+        else { Point { x: 0.0, y: 0.0 } }
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {

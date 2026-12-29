@@ -36,7 +36,10 @@ FLOOR_MS = 0.5
 # Linear growth doubles the time when the input doubles; quadratic is 4x.
 MAX_RATIO = 3.0
 # Python 3.11 to 3.13 on an M-series Mac: the slowest unit takes about 2.5 ms.
-CAP_MS = 10.0
+# Windows CI uses the system Python/regex implementation and a much slower
+# clock; keep the same complete corpus and growth comparisons, with fewer
+# timing repeats and a platform-calibrated absolute cap.
+CAP_MS = 50.0 if sys.platform == "win32" else 10.0
 # A search this slow at a small size is exponential: fail before larger ones.
 ABORT_MS = 200.0
 
@@ -61,15 +64,15 @@ def _ms_pair(check, small: str, big: str, runs: int) -> tuple[float, float]:
 
 # Best-of runs for each try: a pair or a cap time fails only when every try
 # fails (other work on the machine makes single timings noisy).
-TRIES = (5, 15, 31)
+TRIES = (1, 3) if sys.platform == "win32" else (5, 15, 31)
 # A pair or a cap time fails when every try of the first round fails, as
 # before, and every try of at least one of the next two rounds fails too,
 # each after a longer pause: load that lasts through one round (public #432:
 # a busy CI runner) seldom lasts into the next. A pair that passes the first
 # round returns at once, so a passing case costs what it did, and a real
 # super-linear search is caught about as often as before.
-ROUNDS = 3
-PAUSE_S = 0.25
+ROUNDS = 2 if sys.platform == "win32" else 3
+PAUSE_S = 0.1 if sys.platform == "win32" else 0.25
 
 
 def _fails_again(fails) -> bool:

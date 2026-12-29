@@ -96,7 +96,15 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
         at = now()
         await ws.send(HEADER.pack(1, at, seq) + mac.jpeg())
         await _send(ws, "media.frame.meta", seq=seq, display=7, captured=at)
-        await _send(ws, "client.state", held=[], frontmost_app=mac.front)
+        state = {"held": [], "frontmost_app": mac.front}
+        if mac.front == "TextEdit":
+            # The fake editor has a document field. Report the same trusted
+            # app identity and focus that a real Mac client supplies.
+            state.update(
+                frontmost_bundle="com.apple.textedit",
+                ax_focus={"role": "document", "after_cmd": 0},
+            )
+        await _send(ws, "client.state", **state)
 
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:

@@ -183,7 +183,7 @@ def test_research_never_asks():
         ({"action": "type", "text": "def f():\n    pass\n"}, {"front_process": "code"}),
     ]
     for action, ctx in cases:
-        assert level(action, ctx, task="investiga esto") != "alto", (action, ctx)
+        assert level(action, ctx, task="investiga esto", trusted=True) != "alto", (action, ctx)
 
 
 def test_dangerous_effects_still_ask():

@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
+use freefall_client_core::privacy::{ProcessProbe, TargetBinding, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
@@ -230,6 +230,14 @@ impl ProcessProbe for WinProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         start_time(pid)
     }
+    fn foreground(&self) -> Option<TargetBinding> {
+        // Resolve Store frame hosts to their hosted app process, then pin the
+        // identity with creation time so a recycled PID cannot match.
+        let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let (pid, _) = owner_of(hwnd);
+        Some(TargetBinding { pid, start_time: start_time(pid)? })
+    }
+    fn image_path(&self, pid: u32) -> Option<String> { image_path(pid) }
 }
 
 #[cfg(test)]

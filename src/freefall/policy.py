@@ -7,11 +7,11 @@ structured outcome, never guessed from words in free text:
 - ALLOW: a normal operation (mouse, keyboard, shortcuts, opening apps,
   switching windows, browsing, searches, reading public pages, waits,
   screenshots, visual inspection, UI Automation, selecting elements, typing,
-  copy/paste, normal file work, documents, project edits, isolated project-code execution, normal forms, chained actions, full research, reading
-  results, verifying work). It runs automatically. There is no prompt.
+  copy/paste, normal file work, documents, project edits, native Windows command execution in the signed-in user context, normal forms, chained actions, full research, reading results, verifying work). It runs automatically. There is no prompt.
 - BLOCK: a critical action (payment, transfer, purchase, irreversible or mass
-  deletion, critical security change, private or confidential data to a third
-  party, important external publication, high-risk administration). It is
+  unrequested or system-critical deletion, critical security change, private
+  or confidential data to a third party, important external publication,
+  high-risk administration). It is
   blocked automatically and logged in the activity log, non-modally. It is
   never executed and never confirmed.
 - UNCERTAIN: the target or effect could not be established (an unknown focused
@@ -94,8 +94,9 @@ def decide_research(action: dict, task: str = "", tainted: bool = False) -> Deci
     return Decision(ALLOW, "investigación web")
 
 
-def decide_local(action: dict, tainted: bool = False, run_allowed: bool = False) -> Decision:
-    """Policy for project files, development commands and memory."""
+def decide_local(action: dict, tainted: bool = False, run_allowed: bool = False, *,
+                 native_execution: bool = False, task: str = "", trusted: bool = True) -> Decision:
+    """Policy for local tools and commands executed on the user's Windows host."""
     problem = actions.validate(action)
     if problem:
         return Decision(ERROR, problem)
@@ -103,7 +104,13 @@ def decide_local(action: dict, tainted: bool = False, run_allowed: bool = False)
     if tainted and kind in ("run", "clean_generated", "clean_temp", "remember", "forget"):
         return Decision(BLOCK, "había contenido hostil en esta tarea")
     if kind == "run" and not run_allowed:
-        return Decision(BLOCK, "no hay aislamiento para ejecutar código: instala Docker Desktop o Podman")
+        return Decision(ERROR, "no hay un ejecutor disponible en esta instalación")
+    if kind == "run" and native_execution:
+        shell_result = risk.classify_shell_command(
+            action.get("command", ""), task, trusted=trusted, tainted=tainted
+        )
+        if shell_result.level == HIGH:
+            return Decision(BLOCK, shell_result.reason, shell_result.level)
     if kind == "browser":
         if tainted and action["op"] in ("fill", "select", "click"):
             return Decision(BLOCK, "había contenido hostil en esta tarea")

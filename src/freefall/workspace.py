@@ -1,10 +1,11 @@
-"""Project files and development commands, confined to one folder.
+"""Project tools and native Windows command execution.
 
-Files: every path resolves inside the workspace; an overwrite keeps a backup;
-nothing is ever deleted by these tools. Commands: only inside a disposable
-container (Docker or Podman) that sees one project folder and nothing else of
-the computer. No engine, no execution: there is no unsandboxed fallback.
-Network is off except for dependency installs (no install scripts).
+File-editing helpers remain confined to the Freefall Projects workspace and
+keep backups. On Windows, ``run`` uses PowerShell in the current user's
+security context (no UAC bypass or automatic elevation), so user-requested
+maintenance and development tasks can reach any path the account can access.
+Docker/Podman remains available as an explicit isolated mode and as the
+default execution backend on non-Windows hosts.
 """
 
 from __future__ import annotations
@@ -72,12 +73,52 @@ def find_engine() -> list[str] | None:
 
 
 class Workspace:
-    def __init__(self, root: Path | None = None, engine: list[str] | None = None):
-        # An explicit empty list means "disable execution"; don't silently
-        # re-enable a host engine merely because one happens to be installed.
+    def __init__(self, root: Path | None = None, engine: list[str] | None = None,
+                 native: bool | None = None):
+        # Native Windows execution is the default on Windows. Set
+        # FREEFALL_EXECUTION_MODE=container to force Docker/Podman, or
+        # FREEFALL_EXECUTION_MODE=disabled to disable command execution.
+        mode = os.environ.get("FREEFALL_EXECUTION_MODE", "").strip().lower()
+        if native is None:
+            if mode in {"container", "docker", "podman", "disabled", "off", "none"}:
+                native = False
+            else:
+                native = (os.name == "nt" and engine is None) or mode in {"native", "host"}
+        self.native = bool(native)
+        # An explicit empty engine disables container execution; it does not
+        # disable native PowerShell when that mode is enabled.
         self.engine = engine if engine is not None else find_engine()
+        if mode in {"disabled", "off", "none"}:
+            self.native = False
+            self.engine = []
         root = root or os.environ.get("FREEFALL_WORKSPACE") or Path.home() / "Freefall Projects"
         self.root = Path(root).resolve()
+
+    @property
+    def execution_available(self) -> bool:
+        """Whether this installation has a usable command executor."""
+        return self.native or bool(self.engine)
+
+    def execution_folder(self, folder: str = ".") -> Path:
+        """Resolve a command working directory. Native Windows mode accepts
+        absolute paths, allowing tasks anywhere the current account can access.
+        Relative paths keep their historical workspace-relative meaning."""
+        if not isinstance(folder, str) or not folder.strip() or len(folder) > MAX_PATH_LENGTH:
+            raise ValueError("carpeta de ejecución inválida")
+        raw = Path(folder).expanduser()
+        if self.native and (raw.is_absolute() or (os.name == "nt" and ntpath.isabs(folder))):
+            cwd = raw.resolve(strict=False)
+        else:
+            if self.native and folder in (".", "./", ".\\"):
+                self.root.mkdir(parents=True, exist_ok=True)
+            cwd = self.path(folder)
+        if not cwd.exists() or not cwd.is_dir():
+            raise ValueError("la carpeta de ejecución no existe o no es un directorio")
+        if self._is_reparse(cwd):
+            raise ValueError("no se ejecuta desde un enlace simbólico o junction")
+        if not self.native and (cwd == self.root or "," in str(cwd)):
+            raise ValueError("folder debe ser una carpeta de proyecto dentro del workspace")
+        return cwd
 
     def path(self, relative: str) -> Path:
         if (not isinstance(relative, str) or not relative.strip()
@@ -437,29 +478,63 @@ class Workspace:
         """The full engine command line for `command` run inside `folder`."""
         return self._container_args(command, self.path(folder), name)
 
+    @staticmethod
+    def _native_powershell_args(command: str) -> list[str]:
+        """Build a PowerShell invocation that runs as the logged-in user.
+
+        The command is passed as one argv element (never through cmd.exe).
+        Windows ACLs and UAC remain in force; Freefall does not auto-elevate.
+        """
+        if not isinstance(command, str) or not command.strip() or len(command) > MAX_COMMAND_LENGTH or "\x00" in command:
+            raise ValueError("comando vacío, inválido o demasiado largo")
+        shell = shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
+        if not shell and os.name == "nt":
+            system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            candidate = system_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            if candidate.is_file():
+                shell = str(candidate)
+        if not shell:
+            raise ValueError("no se encontró PowerShell (pwsh o Windows PowerShell)")
+        script = (
+            "$ErrorActionPreference = 'Stop'; "
+            "$ProgressPreference = 'SilentlyContinue'; "
+            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "[Console]::OutputEncoding = $OutputEncoding; "
+            "try {\n" + command + "\n"
+            "$__ff_ok = $?; $__ff_exit = $LASTEXITCODE; "
+            "if ($null -ne $__ff_exit) { exit [int]$__ff_exit }; "
+            "if ($__ff_ok) { exit 0 } else { exit 1 }\n"
+            "} catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
+        )
+        return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+
     def run(self, command: str, folder: str = ".", timeout: float = 300, active=lambda: True) -> tuple[bool, str]:
         if (self.root / TAINT).exists():
             raise ValueError(f"se detectó contenido hostil; revisa los archivos y borra {TAINT} para ejecutar")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout):
             raise ValueError("tiempo límite inválido")
         timeout = min(max(float(timeout), 1.0), 600.0)
-        cwd = self.path(folder)
+        cwd = self.execution_folder(folder)
+        if self.native:
+            args = self._native_powershell_args(command)
+            return self._execute(args, None, timeout, active, cwd=cwd)
         if not self.engine:
-            raise ValueError("para ejecutar código instala Docker Desktop o Podman; sin aislamiento no se ejecuta")
-        if cwd == self.root or not cwd.is_dir() or "," in str(cwd):
-            raise ValueError("folder debe ser la carpeta de un proyecto dentro de la carpeta de proyectos")
+            raise ValueError("no hay ejecutor disponible: habilita PowerShell nativo en Windows o instala Docker/Podman")
         name = f"freefall-{uuid.uuid4().hex[:12]}"
         with tempfile.TemporaryDirectory(prefix="freefall-mask-") as temp:
             masks = self._protected_mounts(cwd, Path(temp))
             args = self._container_args(command, cwd, name, masks)
-            return self._execute(args, name, timeout, active)
+            return self._execute(args, name, timeout, active, cwd=None)
 
-    def _execute(self, args: list[str], name: str, timeout: float, active) -> tuple[bool, str]:
+    def _execute(self, args: list[str], name: str | None, timeout: float, active,
+                 cwd: Path | None = None) -> tuple[bool, str]:
         captured = bytearray()
         total_output = 0
         overflow = threading.Event()
-        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, bufsize=0, start_new_session=os.name != "nt")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        proc = subprocess.Popen(args, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+                                start_new_session=os.name != "nt", creationflags=creationflags)
 
         def drain() -> None:
             nonlocal total_output
@@ -487,10 +562,11 @@ class Workspace:
             why = ("detenido" if not enabled else "tiempo agotado" if time.monotonic() > end
                    else "salida demasiado grande" if overflow.is_set() else "")
             if why:  # killing the client alone would leave the container running
-                try:
-                    subprocess.run([*self.engine, "kill", name], capture_output=True, timeout=30)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                if name and self.engine:
+                    try:
+                        subprocess.run([*self.engine, "kill", name], capture_output=True, timeout=30)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
                 _kill(proc)
                 break
             time.sleep(0.05)
@@ -503,8 +579,8 @@ class Workspace:
         if not why and overflow.is_set():
             why = "salida demasiado grande"
         text = bytes(captured).decode("utf-8", "replace")
-        text = "\\n".join("[línea oculta: posible secreto]" if private(line) else line for line in text.split("\\n"))
-        return proc.returncode == 0 and not why, f"código {proc.returncode} {why}\\n{text}"
+        text = "\n".join("[línea oculta: posible secreto]" if private(line) else line for line in text.split("\n"))
+        return proc.returncode == 0 and not why, f"código {proc.returncode} {why}\n{text}"
 
     @staticmethod
     def _is_reparse(path: Path) -> bool:

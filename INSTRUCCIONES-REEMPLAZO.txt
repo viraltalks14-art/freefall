@@ -1,0 +1,25 @@
+FREEFALL 10.1.6 — REEMPLAZO LOCAL COMPLETO
+
+1. Extrae la carpeta Freefall de este ZIP en Descargas u otra ubicación FUERA de Documents\Freefall.
+2. Abre PowerShell dentro de la carpeta Freefall extraída.
+3. Ejecuta:
+
+   powershell -NoProfile -ExecutionPolicy Bypass -File ".\REEMPLAZAR-EN-DOCUMENTOS.ps1"
+
+El script copia todos los archivos, incluidos los archivos de la carpeta .github,
+y los workflows. Conserva la carpeta .git del repositorio existente y el archivo
+.env local. No elimina archivos de destino que no existan en este ZIP.
+
+Después revisaremos git status y publicaremos los cambios desde:
+C:\Users\Lenovo\Documents\Freefall
+
+COMPILACIÓN DIAGNÓSTICA
+
+El workflow windows-msi-diagnostic se ejecuta manualmente desde GitHub Actions.
+Compila el cliente Windows y el MSI y valida el contenido del instalador. Omite
+la suite Python completa porque el workflow windows-msi #9 falló en esa suite.
+Un MSI diagnóstico no equivale a una versión de producción validada.
+
+La versión interna del proyecto y del script de empaquetado sigue siendo 10.1.5;
+por tanto, el MSI usará 10.1.5 en su nombre hasta que se actualicen todos los
+metadatos de versión de forma coordinada.

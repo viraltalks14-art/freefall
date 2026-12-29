@@ -42,12 +42,36 @@ impl Brain {
         }
     }
     fn expect(&mut self, kind: &str) -> Value {
-        let (k, d) = self.next();
-        assert_eq!(k, kind, "{d}");
-        d
+        loop {
+            let (received, data) = self.next();
+            if received == kind {
+                return data;
+            }
+            // State snapshots are asynchronous telemetry. Ignore them while
+            // waiting for a specific response, but keep them observable when
+            // a test explicitly expects `client.state`.
+            assert_eq!(received, "client.state", "{data}");
+        }
     }
     fn idle(&mut self) -> bool {
-        self.0.recv(Duration::from_millis(20)).unwrap().is_none()
+        let deadline = Instant::now() + Duration::from_millis(20);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return true;
+            }
+            match self.0.recv(remaining).unwrap() {
+                None => return true,
+                Some(Incoming::Text(text)) => {
+                    let event: Value = serde_json::from_str(&text).unwrap();
+                    if event["type"] == "client.state" {
+                        continue;
+                    }
+                    return false;
+                }
+                Some(_) => return false,
+            }
+        }
     }
 }
 

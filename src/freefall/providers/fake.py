@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 from typing import AsyncIterator, Sequence
 
-from .base import Delta, Frame, Message, StreamTiming, ToolSpec
+from ..toolcalls import make_call
+from .base import Delta, Frame, Message, StreamTiming, ToolCall, ToolSpec
 
 DEFAULT_SCRIPT = 'open "Safari"\nwait 500\ndone "opened Safari (scripted)"\n'
 
@@ -59,6 +60,7 @@ def unreliable(text: str, chunk: int, seed: int, restart_after: int | None = Non
 class FakeProvider:
     supports_images = True
     supports_audio_in = False
+    supports_tools = True
 
     def __init__(
         self,
@@ -69,6 +71,7 @@ class FakeProvider:
         first_token_s: float = 0.0,
         unreliable_seed: int | None = None,
         restart_after: int | None = None,
+        tool_scripts: list[list[dict] | None] | None = None,
     ):
         # unreliable_seed: deliver the reply through `unreliable()` (repeated,
         # reordered and late chunks; with restart_after, started over too).
@@ -80,6 +83,10 @@ class FakeProvider:
         self.chunk = chunk
         self.delay_s = delay_s
         self.first_token_s = first_token_s  # simulated prefill: request -> headers and first token
+        self.tool_scripts = list(tool_scripts or [])
+        # Native mode is opt-in for the fake: existing tests that subclass
+        # `stream` keep the text path unless they supply tool scripts.
+        self.supports_tools = bool(self.tool_scripts)
         self.calls: list[dict] = []
         self.timing = StreamTiming()
 
@@ -113,6 +120,39 @@ class FakeProvider:
                 await asyncio.sleep(self.delay_s)
             self.timing.mark_token()
             yield piece
+        self.timing.mark_done()
+
+    async def stream_tools(
+        self,
+        messages: list[Message],
+        *,
+        images: Sequence[Frame] = (),
+        tools: Sequence[ToolSpec] = (),
+        max_tokens: int = 800,
+    ) -> AsyncIterator[str | ToolCall]:
+        self.timing = StreamTiming()
+        self.calls.append({"messages": messages, "images": len(images), "tools": list(tools)})
+        idx = min(len(self.calls) - 1, len(self.scripts) - 1)
+        text = self.scripts[idx]
+        if self.first_token_s:
+            await asyncio.sleep(self.first_token_s)
+        self.timing.mark_headers()
+        pieces = [text[i : i + self.chunk] for i in range(0, len(text), self.chunk)]
+        for piece in pieces:
+            if self.delay_s:
+                await asyncio.sleep(self.delay_s)
+            self.timing.mark_token()
+            yield piece
+        script = self.tool_scripts[min(len(self.calls) - 1, len(self.tool_scripts) - 1)] if self.tool_scripts else []
+        for index, item in enumerate(script or []):
+            if isinstance(item, ToolCall):
+                yield item
+                continue
+            yield make_call(
+                item.get("id") or f"call_{idx}_{index}",
+                item.get("name") or item.get("tool") or "",
+                item.get("arguments", item.get("args", {})),
+            )
         self.timing.mark_done()
 
 

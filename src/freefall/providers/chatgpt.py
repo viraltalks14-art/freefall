@@ -794,6 +794,7 @@ class ChatGPTProvider:
     """Plans with the user's ChatGPT plan through their own Codex CLI."""
 
     supports_images = True
+    supports_tools = False
     supports_audio_in = False
     coordinate_space = "pixels"
 

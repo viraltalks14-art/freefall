@@ -6,8 +6,9 @@ import re
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..redact import redact_provider_text
+from ..toolcalls import make_call
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, StreamTiming, ToolCall, ToolSpec
 
 # Error text shown to the user is cut here (after scrubbing, never before).
 ERROR_TEXT_LIMIT = 400
@@ -85,14 +86,51 @@ def output_budget(max_tokens: int, thinking: dict | None) -> int:
     return max(max_tokens, min(max_tokens + THINKING_HEADROOM, MAX_OUTPUT_CAP))
 
 
-def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
+def _declaration_schema(schema: dict | None) -> dict:
+    """Gemini's Schema object rejects JSON Schema keys it does not define."""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    return {key: value for key, value in schema.items() if key != "additionalProperties"}
+
+
+def build_payload(
+    messages: list[Message],
+    images: Sequence[Frame],
+    max_tokens: int,
+    thinking: dict | None,
+    tools: Sequence[ToolSpec] = (),
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     contents: list[dict] = []
+    pending_results: list[dict] = []
+
+    def flush_results() -> None:
+        if pending_results:
+            contents.append({"role": "user", "parts": pending_results[:]})
+            pending_results.clear()
+
     for m in messages:
         if m.role == "system":
             continue
+        if m.role == "tool":
+            pending_results.append(
+                {
+                    "functionResponse": {
+                        "name": m.name or m.tool_call_id,
+                        "response": {"result": m.content},
+                    }
+                }
+            )
+            continue
+        flush_results()
+        if m.tool_calls:
+            parts: list[dict] = [{"text": m.content}] if m.content else []
+            parts += [{"functionCall": {"name": call.name, "args": call.arguments}} for call in m.tool_calls]
+            contents.append({"role": "model", "parts": parts})
+            continue
         role = "model" if m.role == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": m.content}]})
+    flush_results()
     if images:
         if not contents or contents[-1]["role"] != "user":
             contents.append({"role": "user", "parts": []})
@@ -104,6 +142,19 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     payload: dict = {"contents": contents, "generationConfig": gen}
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
+    if tools:
+        payload["tools"] = [
+            {
+                "functionDeclarations": [
+                    {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": _declaration_schema(t.parameters),
+                    }
+                    for t in tools
+                ]
+            }
+        ]
     return payload
 
 
@@ -119,6 +170,7 @@ def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
 class GeminiProvider:
     supports_images = True
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
+    supports_tools = True
     # Gemini writes points on a 0-1000 grid whatever the prompt asks; the brain
     # converts them to the frame's pixels (commands.grid_to_frame).
     coordinate_space = "norm1000"
@@ -195,6 +247,55 @@ class GeminiProvider:
                 self.thinking = None
             self.timing.mark_done()
             return
+
+    async def stream_tools(
+        self,
+        messages: list[Message],
+        *,
+        images: Sequence[Frame] = (),
+        tools: Sequence[ToolSpec] = (),
+        max_tokens: int = 800,
+    ) -> AsyncIterator[str | ToolCall]:
+        if not self._key:
+            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
+        url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
+        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
+        self.timing = StreamTiming()
+        payload = build_payload(messages, images, max_tokens, self.thinking, tools)
+        call_index = 0
+        async for ev in sse_json(
+            url,
+            headers=headers,
+            payload=payload,
+            timing=self.timing,
+            base_url=self.base_url,
+            model_spec=self.name,
+        ):
+            if "error" in ev:
+                raise ProviderError(f"Gemini error: {stream_error_text(ev['error'])}")
+            for cand in ev.get("candidates", []):
+                for part in cand.get("content", {}).get("parts", []):
+                    text = part.get("text")
+                    if text and not part.get("thought"):
+                        self.timing.mark_token()
+                        yield text
+                    call = part.get("functionCall")
+                    if isinstance(call, dict) and call.get("name"):
+                        args = call.get("args")
+                        self.timing.mark_token()
+                        yield make_call(
+                            call.get("id") or f"call_{call_index}",
+                            call["name"],
+                            args if args is not None else {},
+                        )
+                        call_index += 1
+                if cand.get("finishReason") == "MAX_TOKENS":
+                    self.timing.truncated = True
+            usage = ev.get("usageMetadata")
+            if usage:
+                self.timing.input_tokens = usage.get("promptTokenCount")
+                self.timing.output_tokens = usage.get("candidatesTokenCount")
+        self.timing.mark_done()
 
 
 def create(model: str, config) -> GeminiProvider:

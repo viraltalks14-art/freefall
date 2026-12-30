@@ -29,13 +29,15 @@ import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
-from ..types import Frame, Message, ToolSpec
+from ..types import Frame, Message, ToolCall, ToolSpec
 
 __all__ = [
     "Frame",
     "Message",
+    "ToolCall",
     "ToolSpec",
     "Provider",
+    "NativeToolProvider",
     "StreamTiming",
     "ProviderError",
     "Delta",
@@ -202,6 +204,7 @@ class Provider(Protocol):
     name: str  # "openai:gpt-6.1-terra"
     supports_images: bool
     supports_audio_in: bool
+    supports_tools: bool
 
     def stream(
         self,
@@ -212,4 +215,28 @@ class Provider(Protocol):
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
         """Yield text deltas. Implemented as `async def ... yield`."""
+        ...
+
+
+@runtime_checkable
+class NativeToolProvider(Protocol):
+    """A provider that can exchange native structured tool calls."""
+
+    name: str
+    supports_tools: bool
+
+    def stream_tools(
+        self,
+        messages: list[Message],
+        *,
+        images: Sequence[Frame] = (),
+        tools: Sequence[ToolSpec] = (),
+        max_tokens: int = 800,
+    ) -> AsyncIterator[str | ToolCall]:
+        """Yield text deltas and complete native tool calls.
+
+        Providers accumulate streamed argument fragments and yield each call
+        once it is complete, so callers never see half a call. Providers
+        without native support do not implement this method; callers check
+        `supports_tools` and fall back to `stream`."""
         ...

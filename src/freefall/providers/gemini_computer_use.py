@@ -415,6 +415,7 @@ class GeminiComputerUseProvider:
     """Provider that drives a Gemini Computer Use model and emits command lines."""
 
     supports_images = True
+    supports_tools = False
     supports_audio_in = False
     coordinate_space = "pixels"  # denormalizes the 0-999 grid itself before emitting lines
 

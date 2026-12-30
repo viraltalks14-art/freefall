@@ -400,6 +400,12 @@ class Plan:
                 else:
                     steps[key] = {"status": "pending", "fails": 0, "recoveries": 0, "evidence": ""}
                 steps[key].update(what=what, deps=deps)
+            # A verification continuation is not part of the model's rewritten
+            # plan; keep it visible until its work is actually recorded.
+            if isinstance(old_steps, dict):
+                for key, old in old_steps.items():
+                    if key not in steps and re.fullmatch(r"fix\d+", key) and isinstance(old, dict):
+                        steps[key] = dict(old)
             for key in self._topological(steps):
                 step = steps[key]
                 if step["status"] == "done" and any(steps[dep]["status"] != "done" for dep in step["deps"]):
@@ -509,6 +515,35 @@ class Plan:
             if new:
                 self.data["sources"] = (current + new)[-500:]
                 self.save()
+
+    def continuation(self, evidence: str) -> str:
+        """Add a pending step for work the verifier says is still missing.
+
+        The step is deliberately explicit and evidence-based, so the model
+        does not simply mark the objective done again because every old step
+        already says "done".
+        """
+        with self._lock:
+            if not isinstance(evidence, str):
+                raise ValueError("la evidencia debe ser texto")
+            if len(self.data.get("steps", {})) >= MAX_STEPS:
+                raise ValueError(f"el plan ya tiene {MAX_STEPS} pasos; no puedo añadir la continuación")
+            number = 1
+            while f"fix{number}" in self.data["steps"]:
+                number += 1
+            key = f"fix{number}"
+            what = " ".join(evidence.split())[:MAX_STEP] or "Completar lo que falta y verificarlo"
+            self.data["steps"][key] = {
+                "what": what,
+                "deps": [],
+                "status": "pending",
+                "fails": 0,
+                "recoveries": 0,
+                "evidence": "",
+            }
+            self._event("continuation", key, what)
+            self.save()
+            return self.render()
 
     def render(self) -> str:
         with self._lock:

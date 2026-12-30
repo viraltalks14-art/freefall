@@ -77,6 +77,7 @@ def test_agent_resumes_an_interrupted_objective_with_a_recovery_note(tmp_path):
     agent = Agent(model, window, tmp_path / "history.jsonl", journal=Journal(path))
     assert asyncio.run(agent.run("termina la instalación")) == ("Respuesta", "sigo")
     assert "quedó interrumpido" in model.seen[0][1].content
+    assert agent.task_id == "task-1"  # interrupted jobs stay visible to the recovery run
 
 
 def test_agent_records_actions_and_closes_the_journal(tmp_path):

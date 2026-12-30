@@ -229,6 +229,22 @@ class Journal:
         with self._lock:
             return self.data.get("status") == "interrupted"
 
+    def task_id_for(self, objective: str) -> str:
+        """The previous run's task scope when this objective was interrupted.
+
+        Reusing it lets the restarted agent see the interrupted jobs of that
+        objective; a new id would hide them from `jobs.render(task_id=...)`.
+        """
+        if not isinstance(objective, str):
+            return ""
+        with self._lock:
+            if self.data.get("objective", "").strip() == objective.strip() and self.data.get("status") in (
+                "active",
+                "interrupted",
+            ):
+                return str(self.data.get("task_id") or "")
+            return ""
+
     def evidence(self, limit: int = 12) -> str:
         with self._lock:
             rows = [row for row in self.data.get("records", []) if row.get("evidence")]

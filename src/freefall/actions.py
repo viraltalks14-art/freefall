@@ -89,6 +89,8 @@ def validate(action: Any) -> str | None:
     kind = action.get("action")
     if not known(kind):
         return f"acción no soportada: {kind}"
+    if action.get("_tool_error"):
+        return f"argumentos inválidos en {kind}: {action['_tool_error']}"
     spec = ACTION_SPECS.get(kind) or LOCAL_SPECS[kind]
     for arg, expected in spec["required"].items():
         if arg not in action or action[arg] is None:

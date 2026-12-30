@@ -18,6 +18,7 @@ from .openai_responses import image_part
 
 class OpenAIRealtime:
     supports_images = True
+    supports_tools = False
     supports_audio_in = True
 
     def __init__(

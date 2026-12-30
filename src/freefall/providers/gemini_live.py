@@ -623,6 +623,7 @@ class GeminiLiveProvider:
     """`Provider` adapter for the Gemini Live API (WebSocket)."""
 
     supports_images = True
+    supports_tools = False
     supports_audio_in = True
     coordinate_space = "norm1000"  # Gemini models point on a 0-1000 grid
 

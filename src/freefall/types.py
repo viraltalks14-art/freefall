@@ -11,11 +11,36 @@ from typing import Any, Literal
 
 
 @dataclass
-class Message:
-    """One chat message. `content` is plain text; images travel separately."""
+class ToolCall:
+    """One provider-independent function call from a model.
 
-    role: Literal["system", "user", "assistant"]
+    `arguments` is the parsed object when the provider sent valid JSON;
+    `raw_arguments` keeps the original text so malformed calls can be reported
+    without losing what the model actually sent. `error` is non-empty when the
+    call could not be turned into a valid argument object.
+    """
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    raw_arguments: str = ""
+    error: str = ""
+
+
+@dataclass
+class Message:
+    """One chat message. `content` is plain text; images travel separately.
+
+    Assistant messages may carry native `tool_calls`; tool result messages set
+    `tool_call_id` and `name` so every provider can associate the result with
+    the call that produced it.
+    """
+
+    role: Literal["system", "user", "assistant", "tool"]
     content: str
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_call_id: str = ""
+    name: str = ""
 
 
 @dataclass

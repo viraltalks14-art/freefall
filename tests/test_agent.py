@@ -22,8 +22,12 @@ def run(model, task="abre el bloc i escrive hola", confirm=False, history=None):
         sent.append(m)
         if m["type"] == "confirm":
             return {"ok": confirm}
-        return {"ok": True, "front_process": "notepad", "elements": [],
-                "target": {"name": "Documento", "type": "Document"}}
+        return {
+            "ok": True,
+            "front_process": "notepad",
+            "elements": [],
+            "target": {"name": "Documento", "type": "Document"},
+        }
 
     return asyncio.run(Agent(model, window, history).run(task)), sent
 
@@ -37,8 +41,12 @@ def verdict(status):
 
 
 def test_multi_step_then_verified_and_remembered(tmp_path):
-    model = Model([{"action": "open", "target": "notepad"}], [{"action": "type", "text": "hola"}],
-                  [{"action": "done"}], verdict("verified"))
+    model = Model(
+        [{"action": "open", "target": "notepad"}],
+        [{"action": "type", "text": "hola"}],
+        [{"action": "done"}],
+        verdict("verified"),
+    )
     (status, _), sent = run(model, history=tmp_path / "h.jsonl")
     assert status == "Completado y verificado"
     assert acts(sent) == ["open", "type"]
@@ -53,6 +61,23 @@ def test_done_is_not_trusted_without_verification():
     assert run(model)[0][0] == "Completado parcialmente"
 
 
+def test_a_malformed_action_is_corrected_instead_of_aborting_the_task():
+    model = Model([{"action": "not_a_tool"}], [{"action": "reply", "text": "vale"}])
+    assert run(model)[0] == ("Respuesta", "vale")
+
+
+def test_three_malformed_turns_are_reported_as_an_error():
+    model = Model(*[[{"action": "not_a_tool"}]] * 3)
+    assert run(model)[0][0] == "Error"
+
+
+def test_an_empty_reply_is_retried_with_a_correction_prompt():
+    model = Model([], [{"action": "reply", "text": "vale"}])
+    (status, text), _ = run(model)
+    assert (status, text) == ("Respuesta", "vale")
+    assert "ninguna acción válida" in model.seen[1][1].content
+
+
 def test_refused_risk_never_acts():
     (status, _), sent = run(Model([{"action": "keys", "combo": "shift+delete"}]))
     assert status == "Detenido por seguridad" and not acts(sent)
@@ -65,13 +90,20 @@ def test_risk_rules():
     assert risk_of({"action": "type", "text": "x"}, {"front_process": "powershell"})
     assert risk_of({"action": "type", "text": "format c:"}, {})
     assert risk_of({"action": "open", "target": "regedit"}, {})
-    for ok in ({"action": "open", "target": "chrome"}, {"action": "type", "text": "hola"},
-               {"action": "keys", "combo": "ctrl+s"}):
+    for ok in (
+        {"action": "open", "target": "chrome"},
+        {"action": "type", "text": "hola"},
+        {"action": "keys", "combo": "ctrl+s"},
+    ):
         assert not risk_of(ok, {"front_process": "notepad"})
 
 
 def test_parse_plain_text_reply():
     assert parse_actions('Vale:\n```json\n{\n "action": "done"\n}\n``` {no}') == [{"action": "done"}]
+    assert parse_actions('[{"action": "job_status", "id": "j1"}, {"action": "done"}]') == [
+        {"action": "job_status", "id": "j1"},
+        {"action": "done"},
+    ]
 
 
 def browser(**target):
@@ -83,11 +115,18 @@ def level(action, ctx, **kw):
 
 
 def test_normal_work_runs_without_any_confirmation():
-    model = Model([{"action": "open", "target": "chrome"}], [{"action": "keys", "combo": "ctrl+l"},
-                  {"action": "type", "text": "recetas\n"}, {"action": "click", "x": 1, "y": 1}],
-                  [{"action": "click", "x": 1, "y": 1}],  # asked again: the screen had changed
-                  [{"action": "keys", "combo": "ctrl+shift+n"}, {"action": "close", "window": 5}], [{"action": "done"}],
-                  verdict("verified"))
+    model = Model(
+        [{"action": "open", "target": "chrome"}],
+        [
+            {"action": "keys", "combo": "ctrl+l"},
+            {"action": "type", "text": "recetas\n"},
+            {"action": "click", "x": 1, "y": 1},
+        ],
+        [{"action": "click", "x": 1, "y": 1}],  # asked again: the screen had changed
+        [{"action": "keys", "combo": "ctrl+shift+n"}, {"action": "close", "window": 5}],
+        [{"action": "done"}],
+        verdict("verified"),
+    )
     (status, _), sent = run(model)
     assert status == "Completado y verificado"
     assert len(acts(sent)) == 6 and not [m for m in sent if m["type"] == "confirm"]
@@ -103,14 +142,21 @@ def test_levels():
 
 
 def test_admin_and_private_data_are_protected():
-    for action in ({"action": "open", "target": "regedit"}, {"action": "open", "target": "diskpart"},
-                   {"action": "open", "target": r"C:\Users\a\Downloads\setup.exe"},
-                   {"action": "open", "target": "ms-settings:windowsdefender"},
-                   {"action": "open", "target": "https://x.test/?d=a@b.com"},
-                   {"action": "type", "text": "4111 1111 1111 1111"}, {"action": "type", "text": "format c:"}):
+    for action in (
+        {"action": "open", "target": "regedit"},
+        {"action": "open", "target": "diskpart"},
+        {"action": "open", "target": r"C:\Users\a\Downloads\setup.exe"},
+        {"action": "open", "target": "ms-settings:windowsdefender"},
+        {"action": "open", "target": "https://x.test/?d=a@b.com"},
+        {"action": "type", "text": "4111 1111 1111 1111"},
+        {"action": "type", "text": "format c:"},
+    ):
         assert level(action, {"front_process": "chrome"}) == "alto", action
     assert level({"action": "keys", "combo": "enter"}, {"front_process": "whatsapp"}) == "alto"
-    assert level({"action": "keys", "combo": "ctrl+v"}, {"front_process": "chrome", "clipboard": "password: abc"}) == "alto"
+    assert (
+        level({"action": "keys", "combo": "ctrl+v"}, {"front_process": "chrome", "clipboard": "password: abc"})
+        == "alto"
+    )
 
 
 def test_coordinate_clicks_cannot_skip_the_rules():
@@ -176,7 +222,10 @@ def test_research_never_asks():
         ({"action": "keys", "combo": "enter", "risk": "envia"}, composer),
         ({"action": "click", "x": 1, "y": 1}, {**chat, "target": {"name": "Send prompt", "type": "Button"}}),
         ({"action": "click", "x": 1, "y": 1}, {**other, "target": {"name": "Enviar mensaje", "type": "Button"}}),
-        ({"action": "click", "x": 1, "y": 1}, {**other, "target": {"name": "Guia para comprar un piso sin pagar de mas", "type": "Hyperlink"}}),
+        (
+            {"action": "click", "x": 1, "y": 1},
+            {**other, "target": {"name": "Guia para comprar un piso sin pagar de mas", "type": "Hyperlink"}},
+        ),
         ({"action": "click", "x": 1, "y": 1}, {**other, "target": {"name": "", "type": "Button"}}),
         ({"action": "open", "target": "powershell"}, {}),
         ({"action": "type", "text": "mkdir proyecto\n"}, {"front_process": "powershell"}),
@@ -220,6 +269,7 @@ def test_password_managers_are_never_touched():
 
 def test_voice_note_reaches_model_but_history_keeps_the_words(tmp_path):
     model = Model([{"action": "reply", "text": "vale"}])
+
     async def window(m):
         return {"ok": True}
 
@@ -272,8 +322,11 @@ def test_batch_runs_without_asking_the_model_between_actions():
 
 
 def test_batch_drops_old_coordinates_after_the_screen_changes():
-    model = Model([{"action": "open", "target": "notepad"}, {"action": "click", "x": 1, "y": 1}],
-                  [{"action": "reply", "text": "vale"}], verdict("verified"))
+    model = Model(
+        [{"action": "open", "target": "notepad"}, {"action": "click", "x": 1, "y": 1}],
+        [{"action": "reply", "text": "vale"}],
+        verdict("verified"),
+    )
     _, sent = run(model)
     assert acts(sent) == ["open"]
 
@@ -336,7 +389,9 @@ def test_batch_stops_if_another_window_takes_over():
 
 def test_corrupt_history_rows_do_not_break_context(tmp_path):
     history = tmp_path / "history.jsonl"
-    history.write_text('''{"user":"tarea buena","status":"Hecho","text":"resultado"}\n{"user":"fila incompleta"}\nno-json\n''', "utf-8")
+    history.write_text(
+        """{"user":"tarea buena","status":"Hecho","text":"resultado"}\n{"user":"fila incompleta"}\nno-json\n""", "utf-8"
+    )
 
     async def window(_message):
         return {"ok": True}

@@ -28,11 +28,13 @@ from .risk import private
 CRITICAL = re.compile(
     r"(?i)\b(pay|buy|purchase|checkout|order now|place order|transfer|delete|remove|publish|post|subscribe|"
     r"pagar|pago|comprar|realizar pedido|tramitar|transferir|eliminar|borrar|publicar|suscri\w*|contratar|donar|"
-    r"\bsend\b|\bsubmit\b|sign up|register|contactar|enviar|solicitar|crear cuenta|registrar)\b")
+    r"\bsend\b|\bsubmit\b|sign up|register|contactar|enviar|solicitar|crear cuenta|registrar)\b"
+)
 SENSITIVE = re.compile(r"(?i)password|passwd|contraseñ|cvv|cvc|card|tarjeta|iban|cc-|one-time|\bpin\b|otp")
 PERSONAL_FIELD = re.compile(
     r"(?i)e-?mail|correo|phone|mobile|telephone|tel[eé]fono|address|direcci[oó]n|postal|\bzip\b|"
-    r"passport|pasaporte|\bdni\b|first.?name|last.?name|full.?name|nombre|apellido")
+    r"passport|pasaporte|\bdni\b|first.?name|last.?name|full.?name|nombre|apellido"
+)
 PERSONAL_EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 PERSONAL_PHONE = re.compile(r"(?<![\w])(?:\+?\d{1,3}[ .()/-]?)?(?:\d[ .()/-]?){8,12}(?![\w])")
 # Values in these fields must never be copied into the model context. Some are
@@ -80,8 +82,9 @@ def find_browser() -> str | None:
 
 
 class Browser:
-    def __init__(self, profile: Path | None = None, check=web.check_url, headless: bool = False,
-                 extra: tuple[str, ...] = ()):
+    def __init__(
+        self, profile: Path | None = None, check=web.check_url, headless: bool = False, extra: tuple[str, ...] = ()
+    ):
         self.profile = Path(profile or Path.home() / "Freefall Projects" / ".freefall-browser")
         self.check, self.headless, self.extra = check, headless, extra
         self.proc = self.ws = None
@@ -98,9 +101,16 @@ class Browser:
             host = (parsed.hostname or "").lower()
             address = ipaddress.ip_address(host) if host and host != "localhost" else None
             loopback = host == "localhost" or (address is not None and address.is_loopback)
-            if (parsed.scheme != "ws" or not loopback or parsed.port != port
-                    or parsed.username is not None or parsed.password is not None
-                    or not parsed.path.startswith("/devtools/page/") or parsed.query or parsed.fragment):
+            if (
+                parsed.scheme != "ws"
+                or not loopback
+                or parsed.port != port
+                or parsed.username is not None
+                or parsed.password is not None
+                or not parsed.path.startswith("/devtools/page/")
+                or parsed.query
+                or parsed.fragment
+            ):
                 raise ValueError("DevTools no pertenece al navegador local")
         except ValueError as exc:
             raise ValueError("dirección DevTools no confiable") from exc
@@ -120,9 +130,16 @@ class Browser:
             os.chmod(self.profile, 0o700)
         port_file = self.profile / "DevToolsActivePort"
         port_file.unlink(missing_ok=True)
-        args = [exe, "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "--no-first-run",
-                "--no-default-browser-check", *(["--headless=new"] if self.headless else []), *self.extra,
-                "about:blank"]
+        args = [
+            exe,
+            "--remote-debugging-port=0",
+            f"--user-data-dir={self.profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            *(["--headless=new"] if self.headless else []),
+            *self.extra,
+            "about:blank",
+        ]
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         end = time.monotonic() + 30
@@ -235,8 +252,13 @@ class Browser:
             name = self._redact_text(element.get("name", ""))
             element["name"] = name
             hints = f"{name} {element.get('type', '')}"
-            if (REDACT_VALUE.search(hints) or private(value) or CREDENTIAL.search(value)
-                    or PERSONAL_EMAIL.search(value) or PERSONAL_PHONE.search(value)):
+            if (
+                REDACT_VALUE.search(hints)
+                or private(value)
+                or CREDENTIAL.search(value)
+                or PERSONAL_EMAIL.search(value)
+                or PERSONAL_PHONE.search(value)
+            ):
                 element["value"] = "[oculto]" if value else ""
             options = element.get("options")
             if isinstance(options, list):
@@ -244,6 +266,10 @@ class Browser:
         return page
 
     def _element(self, ref) -> dict:
+        # Providers often serialise a numeric ref as a string; accept the
+        # unambiguous form instead of failing a valid element reference.
+        if isinstance(ref, str) and ref.strip().isdigit():
+            ref = int(ref.strip())
         if isinstance(ref, bool) or not isinstance(ref, (int, float)) or int(ref) != ref or not 1 <= int(ref) <= 60:
             raise ValueError("referencia de elemento inválida; usa op=snapshot")
         info = self.evaluate(f"{DESCRIBE}({int(ref)})")
@@ -278,8 +304,12 @@ class Browser:
             target = f"""document.querySelector('[data-ff="{int(ref)}"]')"""
             if op == "click":
                 submits = info["type"] in ("submit", "image")
-                if CRITICAL.search(info["label"]) or (submits and (info["secretForm"] or CRITICAL.search(info["formText"]))):
-                    raise ValueError("BLOQUEADO: ese botón realiza una operación crítica o envía datos personales; lo pulsa el usuario")
+                if CRITICAL.search(info["label"]) or (
+                    submits and (info["secretForm"] or CRITICAL.search(info["formText"]))
+                ):
+                    raise ValueError(
+                        "BLOQUEADO: ese botón realiza una operación crítica o envía datos personales; lo pulsa el usuario"
+                    )
                 self.evaluate(f"{target}.click()")
             else:
                 if info["type"] in ("password", "file") or SENSITIVE.search(info["hints"]):

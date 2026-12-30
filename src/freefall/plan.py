@@ -144,7 +144,12 @@ class Plan:
                 raise ValueError(f"dependencias repetidas o cíclicas: {key}")
             evidence = source.get("evidence", "")
             fails, recoveries = source.get("fails", 0), source.get("recoveries", 0)
-            if not isinstance(evidence, str) or not isinstance(fails, int) or isinstance(fails, bool) or not 0 <= fails <= 100:
+            if (
+                not isinstance(evidence, str)
+                or not isinstance(fails, int)
+                or isinstance(fails, bool)
+                or not 0 <= fails <= 100
+            ):
                 raise ValueError(f"estado inválido: {key}")
             if not isinstance(recoveries, int) or isinstance(recoveries, bool) or not 0 <= recoveries <= MAX_RECOVERIES:
                 raise ValueError(f"recuperaciones inválidas: {key}")
@@ -174,20 +179,25 @@ class Plan:
         sources = list(dict.fromkeys(url for url in sources if _safe_source(url)))[-500:]
         if not isinstance(texts, dict):
             texts = {}
-        texts = {str(k): _scrub(v)[-6000:] for k, v in texts.items()
-                 if isinstance(k, str) and _safe_source(k) and isinstance(v, str)}
+        texts = {
+            str(k): _scrub(v)[-6000:]
+            for k, v in texts.items()
+            if isinstance(k, str) and _safe_source(k) and isinstance(v, str)
+        }
         if not isinstance(events, list):
             events = []
         valid_events = []
         for event in events[-200:]:
             if not isinstance(event, dict) or not isinstance(event.get("event"), str):
                 continue
-            valid_events.append({
-                "at": str(event.get("at", ""))[:64],
-                "event": str(event["event"])[:64],
-                "step": str(event.get("step", ""))[:40],
-                "detail": _scrub(str(event.get("detail", "")))[:MAX_EVIDENCE],
-            })
+            valid_events.append(
+                {
+                    "at": str(event.get("at", ""))[:64],
+                    "event": str(event["event"])[:64],
+                    "step": str(event.get("step", ""))[:40],
+                    "detail": _scrub(str(event.get("detail", "")))[:MAX_EVIDENCE],
+                }
+            )
         return {
             "version": 2,
             "id": raw.get("id") if isinstance(raw.get("id"), str) else uuid.uuid4().hex,
@@ -238,8 +248,7 @@ class Plan:
 
     def _event(self, event: str, key: str = "", detail: str = "") -> None:
         events = self.data.setdefault("events", [])
-        events.append({"at": _now(), "event": event[:64], "step": key[:40],
-                       "detail": _scrub(detail)[:MAX_EVIDENCE]})
+        events.append({"at": _now(), "event": event[:64], "step": key[:40], "detail": _scrub(detail)[:MAX_EVIDENCE]})
         self.data["events"] = events[-200:]
 
     def save(self) -> None:
@@ -256,8 +265,10 @@ class Plan:
         """Steps ready to run now: pending and all dependencies already done."""
         with self._lock:
             return [
-                key for key, step in self.data["steps"].items()
-                if step["status"] == "pending" and all(self.data["steps"][dep]["status"] == "done" for dep in step["deps"])
+                key
+                for key, step in self.data["steps"].items()
+                if step["status"] == "pending"
+                and all(self.data["steps"][dep]["status"] == "done" for dep in step["deps"])
             ]
 
     def set(self, text: str, goal: str) -> str:
@@ -423,4 +434,11 @@ class Plan:
                 mark = " [LISTO PARA EJECUTAR]" if key in ready else ""
                 note = f" — prueba: {step['evidence']}" if step["evidence"] else ""
                 lines.append(f"[{step['status']}] {key}: {step['what']}{after}{mark}{note}")
+            blocked = [key for key, step in self.data["steps"].items() if step["status"] == "blocked"]
+            if blocked:
+                lines.append(
+                    "BLOQUEADOS: "
+                    + ", ".join(blocked)
+                    + ". No repitas el mismo método: reábrelos con step status=pending y una prueba del método nuevo."
+                )
             return "\n".join(lines)

@@ -1,7 +1,6 @@
 """V10.1: structured policy, revocation, one policy for every route."""
 
 import asyncio
-import json
 import os
 import subprocess
 import sys
@@ -153,8 +152,10 @@ def test_a_blocked_line_drops_the_rest_and_posts_nothing(monkeypatch):
         ({"action": "search", "query": "ana.perez@gmail.com"}, "busca ana.perez@gmail.com"),
         ({"action": "search", "query": "password: hunter2"}, "busca password: hunter2"),
         ({"action": "search", "query": "4111 1111 1111 1111"}, "busca 4111 1111 1111 1111"),
-        ({"action": "read", "url": "https://example.com/?email=ana.perez@gmail.com"},
-         "lee https://example.com/?email=ana.perez@gmail.com"),
+        (
+            {"action": "read", "url": "https://example.com/?email=ana.perez@gmail.com"},
+            "lee https://example.com/?email=ana.perez@gmail.com",
+        ),
     ],
 )
 def test_private_research_is_blocked_even_when_it_appears_in_the_task(action, task):
@@ -163,23 +164,26 @@ def test_private_research_is_blocked_even_when_it_appears_in_the_task(action, ta
 
 
 def test_ordinary_research_is_allowed():
-    assert policy.decide_research({"action": "search", "query": "precios del mercado"},
-                                  "investiga precios", False).allowed()
-    assert policy.decide_research({"action": "read", "url": "https://example.com/informe"},
-                                  "lee el informe", False).allowed()
-    assert policy.decide_research({"action": "read", "url": "https://example.com/?q=precios"},
-                                  "lee", False).allowed()
-    assert policy.decide_research({"action": "read", "url": "https://example.com/?q=precios"},
-                                  "lee", True).blocked()
+    assert policy.decide_research(
+        {"action": "search", "query": "precios del mercado"}, "investiga precios", False
+    ).allowed()
+    assert policy.decide_research(
+        {"action": "read", "url": "https://example.com/informe"}, "lee el informe", False
+    ).allowed()
+    assert policy.decide_research({"action": "read", "url": "https://example.com/?q=precios"}, "lee", False).allowed()
+    assert policy.decide_research({"action": "read", "url": "https://example.com/?q=precios"}, "lee", True).blocked()
 
 
-@pytest.mark.parametrize("action", [
-    {"action": "search"},
-    {"action": "search", "query": ""},
-    {"action": "search", "query": 12},
-    {"action": "read"},
-    {"action": "read", "url": 12},
-])
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "search"},
+        {"action": "search", "query": ""},
+        {"action": "search", "query": 12},
+        {"action": "read"},
+        {"action": "read", "url": 12},
+    ],
+)
 def test_invalid_research_action_is_a_technical_error(action):
     assert policy.decide_research(action, "investiga", False).error()
 
@@ -199,10 +203,12 @@ def test_agent_does_not_fetch_invalid_or_private_research(monkeypatch):
     assert any(m["type"] == "notice" and m["level"] == "error" for m in sent)
 
     sent = []
-    model = Model([{"action": "read", "url": "https://example.com/?e=ana@example.com"}],
-                  [{"action": "done"}], verdict())
-    status, text = asyncio.run(Agent(model, make_window(sent), trusted=True).run(
-        "lee https://example.com/?e=ana@example.com"))
+    model = Model(
+        [{"action": "read", "url": "https://example.com/?e=ana@example.com"}], [{"action": "done"}], verdict()
+    )
+    status, text = asyncio.run(
+        Agent(model, make_window(sent), trusted=True).run("lee https://example.com/?e=ana@example.com")
+    )
     assert status == "Detenido por seguridad" and "datos privados" in text
     assert called == []
     assert any(m["type"] == "notice" and m["level"] == "blocked" for m in sent)
@@ -211,43 +217,50 @@ def test_agent_does_not_fetch_invalid_or_private_research(monkeypatch):
 def test_coordinate_click_without_an_identified_target_is_uncertain():
     click = {"action": "click", "x": 10, "y": 20}
     # No target at all, an unlabeled element, and an unknown name are all uncertain.
-    for ctx in ({}, {"front_process": "chrome", "target": {}},
-                {"front_process": "chrome", "target": {"type": "Button"}},
-                {"front_process": "chrome", "target": {"type": "Group"}}):
+    for ctx in (
+        {},
+        {"front_process": "chrome", "target": {}},
+        {"front_process": "chrome", "target": {"type": "Button"}},
+        {"front_process": "chrome", "target": {"type": "Group"}},
+    ):
         decision = policy.decide_action(click, ctx, task="abre", trusted=True)
         assert decision.uncertain(), (ctx, decision)
     # A named or identified target is checked normally and allowed.
-    assert policy.decide_action(click, {"front_process": "chrome",
-                                      "target": {"name": "Inicio", "type": "Hyperlink"}}).allowed()
-    assert policy.decide_action(click, {"front_process": "chrome",
-                                      "target": {"id": "home", "type": "Button"}}).allowed()
+    assert policy.decide_action(
+        click, {"front_process": "chrome", "target": {"name": "Inicio", "type": "Hyperlink"}}
+    ).allowed()
+    assert policy.decide_action(
+        click, {"front_process": "chrome", "target": {"id": "home", "type": "Button"}}
+    ).allowed()
     # Right click with no identified target is not declared safe either.
     right = {"action": "click", "x": 10, "y": 20, "button": "right"}
     assert policy.decide_action(right, {}).uncertain()
-    assert policy.decide_action(right, {"front_process": "chrome",
-                                       "target": {"name": "Documento", "type": "Document"}}).allowed()
+    assert policy.decide_action(
+        right, {"front_process": "chrome", "target": {"name": "Documento", "type": "Document"}}
+    ).allowed()
 
 
 def test_coordinate_click_without_target_never_executes(monkeypatch):
-    from freefall import web
 
     sent = []
     model = Model([{"action": "click", "x": 10, "y": 20}], [{"action": "done"}], verdict())
     status, text = asyncio.run(Agent(model, make_window(sent), trusted=True).run("pulsa ahí"))
     assert status == "Detenido por seguridad" and "destino identificado" in text
     assert [m for m in sent if m["type"] == "act"] == []
-    assert any(m["type"] == "notice" and m["level"] == "blocked" and "destino identificado" in m["text"]
-               for m in sent)
+    assert any(m["type"] == "notice" and m["level"] == "blocked" and "destino identificado" in m["text"] for m in sent)
 
 
-@pytest.mark.parametrize("content", [
-    '{"version": 1, "granted_at": "", "revoked_at": ""}',
-    '{"version": 0, "granted_at": "", "revoked_at": ""}',
-    '{"version": "1", "granted_at": "", "revoked_at": ""}',
-    '{"version": null, "granted_at": null, "revoked_at": null}',
-    '{"granted_at": "", "revoked_at": ""}',
-    '{"version": 1, "extra": {"any": 1}, "revoked_at": ""}',
-])
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"version": 1, "granted_at": "", "revoked_at": ""}',
+        '{"version": 0, "granted_at": "", "revoked_at": ""}',
+        '{"version": "1", "granted_at": "", "revoked_at": ""}',
+        '{"version": null, "granted_at": null, "revoked_at": null}',
+        '{"granted_at": "", "revoked_at": ""}',
+        '{"version": 1, "extra": 1, "revoked_at": ""}',
+    ],
+)
 def test_a_valid_state_file_is_active(tmp_path, content):
     path = tmp_path / "trust.json"
     path.write_text(content, encoding="utf-8")
@@ -256,9 +269,20 @@ def test_a_valid_state_file_is_active(tmp_path, content):
 
 
 def test_windows_trust_validation_matches_python_source():
-    cs = (Path(__file__).resolve().parents[1] / "clients" / "windows" / "packaging" / "Freefall.cs").read_text(encoding="utf-8")
+    cs = (Path(__file__).resolve().parents[1] / "clients" / "windows" / "packaging" / "Freefall.cs").read_text(
+        encoding="utf-8"
+    )
     assert "static bool Revoked()" in cs and "static bool TrustField(" in cs
-    for token in ('TryGetValue("version"', '"granted_at"', '"revoked_at"', "int.TryParse",
-                  "version < 0", "version invalida texto", "version invalida booleana",
-                  "granted_at invalido", "revoked_at invalido", "json corrupto"):
+    for token in (
+        'TryGetValue("version"',
+        '"granted_at"',
+        '"revoked_at"',
+        "int.TryParse",
+        "version < 0",
+        "version invalida texto",
+        "version invalida booleana",
+        "granted_at invalido",
+        "revoked_at invalido",
+        "json corrupto",
+    ):
         assert token in cs, token

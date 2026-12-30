@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -102,8 +101,15 @@ class WorkspaceTests(Base):
 
     def test_refused_commands(self):
         self.ws.write_file("p/a.py", "")
-        for bad in ("rm -rf x", "powershell -c x", "git push", "git commit -m x", "git add .",
-                    "npm publish", "pip install https://x.test/a.whl"):
+        for bad in (
+            "rm -rf x",
+            "powershell -c x",
+            "git push",
+            "git commit -m x",
+            "git add .",
+            "npm publish",
+            "pip install https://x.test/a.whl",
+        ):
             with self.assertRaises(ValueError, msg=bad):
                 self.ws.container(bad, "p", "n")
         with self.assertRaises(ValueError):
@@ -121,13 +127,20 @@ class WorkspaceTests(Base):
         self.assertIn("detenido", self.ws.run("python s.py", "p", active=lambda: False)[1])
         self.assertIn('["kill", "freefall-', Path(str(self.engine) + ".log").read_text())
 
-
     def test_command_output_is_bounded_in_memory(self):
         self.ws.write_file("p/flood.py", "import sys; sys.stdout.write('x' * 3_000_000)")
         ok, output = self.ws.run("python flood.py", "p", timeout=10)
         self.assertFalse(ok)
         self.assertIn("salida demasiado grande", output)
         self.assertLess(len(output), 7000)
+
+    def test_command_output_keeps_the_beginning_and_the_end(self):
+        self.ws.write_file("p/lines.py", "for i in range(4000):\n    print(f'linea {i:05d}')")
+        ok, output = self.ws.run("python lines.py", "p")
+        self.assertTrue(ok)
+        self.assertIn("linea 00000", output)
+        self.assertIn("linea 03999", output)
+        self.assertIn("omitidos", output)
 
     def test_taint_stops_commands(self):
         self.ws.taint()
@@ -147,10 +160,13 @@ class PolicyAndAgentTests(Base):
 
     def test_write_run_verify_and_remember(self):
         model = Model(
-            [{"action": "write_file", "path": "p/a.py", "content": "print(6*7)"},
-             {"action": "run", "command": "python a.py", "folder": "p"}],
+            [
+                {"action": "write_file", "path": "p/a.py", "content": "print(6*7)"},
+                {"action": "run", "command": "python a.py", "folder": "p"},
+            ],
             [{"action": "remember", "key": "a.py", "text": "imprime 42"}, {"action": "done", "summary": "ok"}],
-            [{"action": "verdict", "status": "verified", "evidence": "salida 42"}])
+            [{"action": "verdict", "status": "verified", "evidence": "salida 42"}],
+        )
         status, _ = asyncio.run(self.agent(model).run("crea y prueba a.py"))
         self.assertEqual(status, "Completado y verificado")
         self.assertIn("42", model.prompts[1])
@@ -159,9 +175,9 @@ class PolicyAndAgentTests(Base):
     def test_run_without_any_executor_is_a_technical_error(self):
         self.ws.engine = None
         self.ws.native = False
-        outcome, text = asyncio.run(self.agent(Model()).local(
-            {"action": "run", "command": "python -V"}, False, "ejecuta"
-        ))
+        outcome, text = asyncio.run(
+            self.agent(Model()).local({"action": "run", "command": "python -V"}, False, "ejecuta")
+        )
         self.assertEqual(outcome, policy.ERROR)
         self.assertIn("ejecutor", text)
 
@@ -170,9 +186,13 @@ class PolicyAndAgentTests(Base):
             return {"action": "write_file", "path": "p/t.py", "content": code}
 
         run = {"action": "run", "command": "python t.py", "folder": "p"}
-        model = Model([write("exit(1)"), run], [write("exit(2)"), run], [write("print('bien')"), run],
-                      [{"action": "done", "summary": "ok"}],
-                      [{"action": "verdict", "status": "verified", "evidence": "bien"}])
+        model = Model(
+            [write("exit(1)"), run],
+            [write("exit(2)"), run],
+            [write("print('bien')"), run],
+            [{"action": "done", "summary": "ok"}],
+            [{"action": "verdict", "status": "verified", "evidence": "bien"}],
+        )
         status, _ = asyncio.run(self.agent(model).run("arregla"))
         self.assertEqual(status, "Completado y verificado")
 
@@ -199,6 +219,14 @@ class PlanTests(Base):
         with self.assertRaises(ValueError):
             again.set("a|b|x\nb|a|y", "ciclo")
 
+    def test_blocked_steps_are_visible_with_a_recovery_hint(self):
+        plan = Plan(None)
+        plan.set("a||uno", "x")
+        for _ in range(3):
+            plan.update("a", "failed", "", True)
+        rendered = plan.render()
+        assert "BLOQUEADOS: a" in rendered and "método nuevo" in rendered
+
     def test_agent_cannot_finish_early_and_resumes_after_restart(self):
         history = self.tmp / "h.jsonl"
 
@@ -211,11 +239,14 @@ class PlanTests(Base):
         self.assertEqual(status, "Completado parcialmente")
 
         def step(key):
-            return [{"action": "write_file", "path": f"p/{key}", "content": key},
-                    {"action": "step", "id": key, "status": "done", "evidence": "escrito"}]
+            return [
+                {"action": "write_file", "path": f"p/{key}", "content": key},
+                {"action": "step", "id": key, "status": "done", "evidence": "escrito"},
+            ]
 
-        second = Model(step("a") + step("b") + [done],
-                       [{"action": "verdict", "status": "verified", "evidence": "ambos"}])
+        second = Model(
+            step("a") + step("b") + [done], [{"action": "verdict", "status": "verified", "evidence": "ambos"}]
+        )
         status, _ = asyncio.run(agent(second).run("continúa"))
         self.assertEqual(status, "Completado y verificado")
         self.assertIn("OBJETIVO: haz dos cosas", second.prompts[0])
@@ -226,10 +257,13 @@ class SourceTests(Base):
         def report(url):
             return {"action": "write_file", "path": "informes/m.md", "content": f"Precio: 9 € ({url})."}
 
-        model = Model([{"action": "read", "url": "https://real.example/precios"}],
-                      [report("https://inventada.example")], [report("https://real.example/precios")],
-                      [{"action": "done", "summary": "ok"}],
-                      [{"action": "verdict", "status": "verified", "evidence": "informe"}])
+        model = Model(
+            [{"action": "read", "url": "https://real.example/precios"}],
+            [report("https://inventada.example")],
+            [report("https://real.example/precios")],
+            [{"action": "done", "summary": "ok"}],
+            [{"action": "verdict", "status": "verified", "evidence": "informe"}],
+        )
         with mock.patch("freefall.web.read", return_value="Plan básico 9 €"):
             status, _ = asyncio.run(self.agent(model).run("analiza precios"))
         self.assertEqual(status, "Completado y verificado")
@@ -237,8 +271,12 @@ class SourceTests(Base):
         self.assertNotIn("inventada", (self.ws.root / "informes/m.md").read_text("utf-8"))
 
     def test_download_rules(self):
-        self.assertEqual(policy.decide_local({"action": "download", "path": "a",
-                                              "url": "https://x.example/?m=ana@correo.com"}).outcome, policy.BLOCK)
+        self.assertEqual(
+            policy.decide_local(
+                {"action": "download", "path": "a", "url": "https://x.example/?m=ana@correo.com"}
+            ).outcome,
+            policy.BLOCK,
+        )
         with self.assertRaises(ValueError):
             self.ws.save_download("x.exe", b"")
 

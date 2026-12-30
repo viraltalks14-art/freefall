@@ -10,6 +10,7 @@ unknown action is never confirmed and never executed arbitrarily.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 ACTION_SPECS: dict[str, dict[str, Any]] = {
@@ -51,6 +52,14 @@ LOCAL_SPECS: dict[str, dict[str, Any]] = {
     "step": {"required": {"id": "text", "status": "text"}, "optional": {"evidence": "text"}},
     "browser": {"required": {"op": "text"}, "optional": {"url": "text", "ref": "number", "value": "text"}},
     "download": {"required": {"url": "text", "path": "text"}, "optional": {}},
+    # Long-running commands run in the background; the agent observes them
+    # with job_status/job_output/job_wait and stops them with job_cancel.
+    "job_start": {"required": {"command": "text"}, "optional": {"folder": "text", "seconds": "number", "name": "text"}},
+    "job_status": {"required": {"id": "text"}, "optional": {}},
+    "job_output": {"required": {"id": "text"}, "optional": {"offset": "number"}},
+    "job_wait": {"required": {"id": "text"}, "optional": {"seconds": "number"}},
+    "job_cancel": {"required": {"id": "text"}, "optional": {}},
+    "job_list": {"required": {}, "optional": {}},
 }
 
 LOCAL_ACTIONS = frozenset(LOCAL_SPECS)
@@ -117,6 +126,11 @@ def validate(action: Any) -> str | None:
         "step": {"id": 40, "evidence": 500},
         "browser": {"url": 4096, "value": 2000},
         "download": {"url": 4096, "path": 1024},
+        "job_start": {"command": 16_000, "folder": 1024, "name": 60},
+        "job_status": {"id": 40},
+        "job_output": {"id": 40},
+        "job_wait": {"id": 40},
+        "job_cancel": {"id": 40},
     }
     for arg, maximum in limits.get(kind, {}).items():
         if arg in action and action[arg] is not None and len(action[arg]) > maximum:
@@ -175,4 +189,16 @@ def validate(action: Any) -> str | None:
         return "argumentos inválidos en plan: plan demasiado largo"
     if kind == "download" and len(action["url"]) > 4096:
         return "argumentos inválidos en download: URL demasiado larga"
+    if kind in ("job_status", "job_output", "job_wait", "job_cancel"):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{2,40}", action["id"]):
+            return f"argumentos inválidos en {kind}: id de trabajo no válido"
+    if kind == "job_start" and "seconds" in action and action["seconds"] is not None:
+        if not 1 <= action["seconds"] <= 3600:
+            return "argumentos inválidos en job_start: seconds debe estar entre 1 y 3600"
+    if kind == "job_wait" and "seconds" in action and action["seconds"] is not None:
+        if not 1 <= action["seconds"] <= 60:
+            return "argumentos inválidos en job_wait: seconds debe estar entre 1 y 60"
+    if kind == "job_output" and "offset" in action and action["offset"] is not None:
+        if int(action["offset"]) != action["offset"] or not 0 <= action["offset"] <= 2_000_000_000:
+            return "argumentos inválidos en job_output: offset debe ser un entero no negativo"
     return None

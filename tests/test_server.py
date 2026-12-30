@@ -54,7 +54,7 @@ def is_block(event_type, data):
 
 
 def summary(data):
-    """"line (reason)" out of a block notice."""
+    """ "line (reason)" out of a block notice."""
     return data["text"].split(" [", 1)[-1].removesuffix("]")
 
 
@@ -264,10 +264,12 @@ def test_wire_gate_honors_risk_check_off_in_dry_run_only():
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_wire_gate_blocks_critical_actions_without_confirmation_even_if_risk_check_is_off(mode):
+def test_wire_gate_blocks_critical_actions_without_confirmation_even_if_risk_check_is_off(mode, monkeypatch):
     # Disabling the optional risk scorer never disables the central critical-action policy.
+    as_brain_host(monkeypatch, "macos")
     decider = FakeDecider({"risk": 4})
     s = Session(Config(decider="fake", risk_check="off"))
+    s.platform = "macos"
     try:
         s.cmd_id = "c_test"
         s.mode = mode
@@ -280,8 +282,9 @@ def test_wire_gate_blocks_critical_actions_without_confirmation_even_if_risk_che
             return False
 
         gate.confirm = confirm
-        verdict = asyncio.run(gate.check(parse_line("click 10 10")))
-        assert decider.calls and asked == []
+        # A delete shortcut is critical by rule, whatever the optional scorer says.
+        verdict = asyncio.run(gate.check(parse_line("press cmd+delete")))
+        assert asked == [] and not decider.calls
         assert verdict.action == "deny" and verdict.policy_block
         assert "confirm" not in verdict.reason.lower()
     finally:
@@ -472,7 +475,7 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
 
 def test_critical_action_block_and_task_events_have_no_confirmation(monkeypatch):
     as_brain_host(monkeypatch, "macos")
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script=""))
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     async def run():

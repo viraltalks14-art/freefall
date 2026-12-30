@@ -24,6 +24,22 @@
 - `clean_temp` elimina archivos temporales reconocibles y antiguos (14 días por defecto) de la carpeta Temp del usuario actual; conserva elementos recientes, ejecutables, archivos personales y elementos en uso.
 - En Explorer, Delete normal mueve la selección explícita a la Papelera. Shift+Delete y el vaciado permanente de la Papelera permanecen protegidos.
 
+## Trabajos en segundo plano
+
+- `job_start` lanza un comando largo (compilación, instalación, copia, análisis) sin bloquear el turno. Devuelve un identificador al instante y usa el mismo ejecutor y la misma política que `run`.
+- `job_status`, `job_output`, `job_wait` y `job_list` permiten observar el progreso, leer la salida nueva por tramos y esperar como máximo 60 segundos por llamada. `job_wait` espera en tramos cortos y reenvía los avisos de progreso mientras espera, en lugar de bloquear el turno en silencio. `job_cancel` detiene el proceso y su árbol completo; no responde hasta confirmar que el proceso terminó, o avisa de que no pudo confirmarlo. Mientras un trabajo sigue vivo, el agente recibe avisos de progreso periódicos con la última línea de salida; si pasa demasiado tiempo sin salida nueva, recibe un aviso de estancamiento para que compruebe o cancele el trabajo.
+- La verificación final recibe el estado de cada trabajo y el final real de su salida, no solo el código de salida. La evidencia se limita al objetivo actual: los trabajos terminados de una petición anterior no pueden demostrar que esta petición se completó. Un trabajo terminado con código 0 sigue sin ser prueba suficiente por sí solo: el verificador debe leer la salida y el estado real que debía cambiar.
+- Cada trabajo tiene un límite de tiempo (1 a 3600 segundos), salida acotada y un tope de trabajos simultáneos. Si la salida desborda el límite, el trabajo se detiene y se marca como fallido en lugar de consumir memoria sin control.
+- El estado se guarda en `jobs.json`, junto al historial. Al arrancar, un trabajo que había quedado en ejecución se marca como interrumpido, conserva su salida parcial, emite un aviso de recuperación y no se presenta como terminado.
+- El agente no puede declarar el objetivo cumplido mientras haya un trabajo en ejecución. La verificación final recibe únicamente la evidencia del objetivo actual, y debe comprobar el resultado real: un código de salida 0 no demuestra por sí solo que el objetivo se haya logrado.
+- Revocar el control del escritorio, cerrar Freefall, pedir una aclaración o detener la tarea cancela los trabajos supervisados; la cancelación espera la confirmación de que el proceso terminó y, si no puede confirmarlo, lo marca como fallido en lugar de fingir que se detuvo. El cierre del proceso principal también termina sus procesos hijos.
+
+## Recuperación de errores del modelo
+
+- Una acción desconocida, un JSON mal formado o una llamada con argumentos inválidos no se ejecuta y no termina la tarea inmediatamente. El agente recibe el error real, un límite de tres turnos para corregirlo y puede elegir otra herramienta o cambiar de estrategia.
+- Una respuesta vacía del modelo se reintenta con una instrucción explícita para devolver una acción JSON. Un turno vacío mientras hay un trabajo supervisado en ejecución no mata el trabajo.
+- El agente no acepta `done` como éxito si antes hubo una acción inválida que ningún trabajo real corrigió; la tarea termina como error técnico, no como completada.
+
 ## Interrupción y auditoría
 
 Cada ejecución conserva timeout, límite de salida y parada de emergencia. La política no afirma que una acción haya terminado si el proceso no devuelve un resultado satisfactorio.

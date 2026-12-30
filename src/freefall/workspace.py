@@ -10,11 +10,11 @@ default execution backend on non-Windows hosts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import ntpath
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -29,6 +29,7 @@ from pathlib import Path
 from .risk import private
 
 MAX_WRITE, MAX_READ = 200_000, 6000
+MAX_OUTPUT_HEAD, MAX_OUTPUT_TAIL = 2000, 4000
 MAX_COMMAND_OUTPUT = 2_000_000
 MAX_COMMAND_LENGTH = 16_000
 MAX_PATH_LENGTH = 1024
@@ -38,9 +39,14 @@ SECRET_FILES = (".env", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc", "
 SECRET_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".keystore", ".jks")
 SECRET_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker"}
 WINDOWS_DEVICES = {
-    "con", "prn", "aux", "nul",
-    *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10)),
-    *(f"com{i}" for i in ("¹", "²", "³")), *(f"lpt{i}" for i in ("¹", "²", "³")),
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+    *(f"com{i}" for i in ("¹", "²", "³")),
+    *(f"lpt{i}" for i in ("¹", "²", "³")),
 }
 WINDOWS_FORBIDDEN = set('<>"|?*')
 ALLOWED = {  # program -> (container image, allowed first argument or None)
@@ -55,11 +61,57 @@ ALLOWED = {  # program -> (container image, allowed first argument or None)
     "dotnet": ("mcr.microsoft.com/dotnet/sdk:8.0", {"new", "restore", "build", "test", "run"}),
 }
 INSTALL = {("pip", "install"), ("npm", "install"), ("npm", "ci"), ("cargo", "fetch"), ("dotnet", "restore")}
-EXECUTABLES = (".exe", ".msi", ".msix", ".appx", ".dll", ".sys", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".js", ".jse", ".hta", ".scr", ".lnk", ".reg", ".com", ".sh", ".command", ".jar", ".desktop", ".so", ".dylib", ".app", ".deb", ".rpm", ".dmg", ".iso", ".img")
+EXECUTABLES = (
+    ".exe",
+    ".msi",
+    ".msix",
+    ".appx",
+    ".dll",
+    ".sys",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".psm1",
+    ".vbs",
+    ".js",
+    ".jse",
+    ".hta",
+    ".scr",
+    ".lnk",
+    ".reg",
+    ".com",
+    ".sh",
+    ".command",
+    ".jar",
+    ".desktop",
+    ".so",
+    ".dylib",
+    ".app",
+    ".deb",
+    ".rpm",
+    ".dmg",
+    ".iso",
+    ".img",
+)
 GENERATED_DIRS = {
-    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
-    ".next", ".nuxt", ".cache", "node_modules", ".venv", "venv",
-    "target", "bin", "obj", "dist", "build", "coverage", "htmlcov",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".next",
+    ".nuxt",
+    ".cache",
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    "bin",
+    "obj",
+    "dist",
+    "build",
+    "coverage",
+    "htmlcov",
 }
 TEMP_SUFFIXES = {".tmp", ".temp", ".dmp", ".etl", ".old", ".cache", ".part", ".crdownload", ".download"}
 TEMP_DIR_PREFIXES = ("tmp", "temp", "pip-", "npm-", "yarn-", "uv-", "rustc-", "is-", "scoped_dir")
@@ -72,9 +124,71 @@ def find_engine() -> list[str] | None:
     return [exe] if exe else None
 
 
+class Spawned:
+    """A command that is already running, plus what is needed to stop it.
+
+    `run` waits for its command; background jobs keep this handle and read the
+    process output from their own thread. `terminate` always targets the whole
+    process tree, and `close` releases the temporary mask folder a container
+    invocation may own.
+    """
+
+    def __init__(
+        self,
+        proc: subprocess.Popen,
+        engine: list[str] | None = None,
+        name: str | None = None,
+        temp: tempfile.TemporaryDirectory | None = None,
+    ):
+        self.proc = proc
+        self.engine = engine
+        self.name = name
+        self.temp = temp
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def terminate(self, wait: float = 5.0) -> bool:
+        """Stop the whole process tree and acknowledge whether it exited.
+
+        The caller must not report a cancellation as complete until the
+        process is gone: a killed client can leave a container or a child
+        process running. `wait` bounds the acknowledgement; if the process
+        survives it is force-killed once more.
+        """
+        if self.proc.poll() is not None:
+            return True
+        if self.name and self.engine:
+            try:
+                subprocess.run([*self.engine, "kill", self.name], capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        _kill(self.proc)
+        try:
+            self.proc.wait(timeout=max(0.1, float(wait)))
+        except subprocess.TimeoutExpired:
+            _kill(self.proc)
+            try:
+                self.proc.wait(timeout=1)
+            except (subprocess.TimeoutExpired, OSError):
+                return False
+        except OSError:
+            return self.proc.poll() is not None
+        return self.proc.poll() is not None
+
+    def close(self) -> None:
+        if self.proc.stdout is not None:
+            try:
+                self.proc.stdout.close()
+            except OSError:
+                pass
+        if self.temp is not None:
+            self.temp.cleanup()
+            self.temp = None
+
+
 class Workspace:
-    def __init__(self, root: Path | None = None, engine: list[str] | None = None,
-                 native: bool | None = None):
+    def __init__(self, root: Path | None = None, engine: list[str] | None = None, native: bool | None = None):
         # Native Windows execution is the default on Windows. Set
         # FREEFALL_EXECUTION_MODE=container to force Docker/Podman, or
         # FREEFALL_EXECUTION_MODE=disabled to disable command execution.
@@ -121,9 +235,12 @@ class Workspace:
         return cwd
 
     def path(self, relative: str) -> Path:
-        if (not isinstance(relative, str) or not relative.strip()
-                or any(ord(char) < 32 or ord(char) == 127 for char in relative)
-                or len(relative) > MAX_PATH_LENGTH):
+        if (
+            not isinstance(relative, str)
+            or not relative.strip()
+            or any(ord(char) < 32 or ord(char) == 127 for char in relative)
+            or len(relative) > MAX_PATH_LENGTH
+        ):
             raise ValueError("ruta vacía, inválida o demasiado larga")
         # Treat both separator styles as separators even when this code is
         # running on POSIX: projects are shared with Windows installations.
@@ -147,13 +264,17 @@ class Workspace:
         if target != self.root and self.root not in target.parents:
             raise ValueError("ruta fuera de la carpeta de proyectos")
         normalised = [p.lower().rstrip(". ") for p in parts]
-        if any(normalised[i:i + 2] == [".config", "gcloud"] for i in range(max(0, len(normalised) - 1))):
+        if any(normalised[i : i + 2] == [".config", "gcloud"] for i in range(max(0, len(normalised) - 1))):
             raise ValueError("ruta protegida")
         for index, name in enumerate(normalised):
             if name in (".git", TAINT, BACKUPS, ".freefall-browser") or name in SECRET_DIRS:
                 raise ValueError("ruta protegida")
-            if (":" in name or any(char in WINDOWS_FORBIDDEN for char in name)
-                    or name in WINDOWS_DEVICES or name.split(".", 1)[0] in WINDOWS_DEVICES):
+            if (
+                ":" in name
+                or any(char in WINDOWS_FORBIDDEN for char in name)
+                or name in WINDOWS_DEVICES
+                or name.split(".", 1)[0] in WINDOWS_DEVICES
+            ):
                 raise ValueError("nombre reservado o no compatible con Windows")
             final = index == len(normalised) - 1
             if name.startswith(SECRET_FILES) and not (final and name.endswith(".example")):
@@ -186,14 +307,39 @@ class Workspace:
         base = self.path(relative)
         if not base.is_dir():
             raise ValueError("la carpeta indicada no existe o no es un proyecto")
-        ignored = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", BACKUPS,
-                   ".freefall-browser", "target", "bin", "obj"}
-        manifests = {"pyproject.toml", "setup.py", "requirements.txt", "package.json", "Cargo.toml",
-                     "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile"}
+        ignored = {
+            ".git",
+            "node_modules",
+            "__pycache__",
+            ".venv",
+            "venv",
+            "dist",
+            "build",
+            BACKUPS,
+            ".freefall-browser",
+            "target",
+            "bin",
+            "obj",
+        }
+        manifests = {
+            "pyproject.toml",
+            "setup.py",
+            "requirements.txt",
+            "package.json",
+            "Cargo.toml",
+            "go.mod",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "composer.json",
+            "Gemfile",
+        }
         files: list[Path] = []
         dirs: set[str] = set()
         for folder, children, names in os.walk(base, followlinks=False):
-            children[:] = [name for name in sorted(children) if name not in ignored and not Path(folder, name).is_symlink()]
+            children[:] = [
+                name for name in sorted(children) if name not in ignored and not Path(folder, name).is_symlink()
+            ]
             current = Path(folder)
             if current != base:
                 dirs.add(current.relative_to(base).parts[0])
@@ -219,7 +365,9 @@ class Workspace:
             rel = path.relative_to(base).as_posix()
             if path.name.lower() in manifests or path.suffix.lower() in (".sln", ".csproj", ".fsproj"):
                 found_manifests.append(rel)
-            if path.name.startswith(("test_",)) or path.name.endswith(("_test.py", ".spec.ts", ".test.ts", ".spec.js", ".test.js")):
+            if path.name.startswith(("test_",)) or path.name.endswith(
+                ("_test.py", ".spec.ts", ".test.ts", ".spec.js", ".test.js")
+            ):
                 tests.append(rel)
         commands: list[str] = []
         details: list[str] = []
@@ -234,7 +382,9 @@ class Workspace:
                 data = tomllib.loads(manifest)
                 project = data.get("project", {})
                 if isinstance(project, dict) and project.get("name"):
-                    details.append(f"Python: {project['name']} (requires {project.get('requires-python', 'sin especificar')})")
+                    details.append(
+                        f"Python: {project['name']} (requires {project.get('requires-python', 'sin especificar')})"
+                    )
                 if "pytest" in data.get("tool", {}):
                     commands.append("python -m pytest")
             except (OSError, ValueError, tomllib.TOMLDecodeError):
@@ -251,7 +401,9 @@ class Workspace:
                     details.append(f"Node: {data.get('name', 'proyecto sin nombre')}")
                     scripts = data.get("scripts", {})
                     if isinstance(scripts, dict):
-                        commands.extend(f"npm run {name}" for name in ("test", "build", "lint", "check") if name in scripts)
+                        commands.extend(
+                            f"npm run {name}" for name in ("test", "build", "lint", "check") if name in scripts
+                        )
             except (OSError, ValueError):
                 details.append("package.json: no se pudo interpretar")
         if "Cargo.toml" in manifest_paths:
@@ -270,22 +422,33 @@ class Workspace:
         if not commands and tests:
             commands.append("inspecciona la configuración de pruebas antes de ejecutar")
         rel_root = base.relative_to(self.root).as_posix() if base != self.root else "."
-        lines = [f"PROYECTO: {rel_root}", f"ARCHIVOS INSPECCIONADOS: {len(files)}" + (" (límite alcanzado)" if len(files) >= 1200 else "")]
+        lines = [
+            f"PROYECTO: {rel_root}",
+            f"ARCHIVOS INSPECCIONADOS: {len(files)}" + (" (límite alcanzado)" if len(files) >= 1200 else ""),
+        ]
         if details:
             lines.extend(details)
         if found_manifests:
             lines.append("MANIFIESTOS: " + ", ".join(found_manifests[:30]))
         if tests:
             lines.append(f"ARCHIVOS DE PRUEBA: {len(tests)}; " + ", ".join(tests[:20]))
-        lines.append("TIPOS DE ARCHIVO: " + ", ".join(f"{ext}={count}" for ext, count in sorted(suffixes.items(), key=lambda item: (-item[1], item[0]))[:15]))
-        lines.append("COMPROBACIONES POSIBLES (verifica dependencias antes de ejecutar): " + ("; ".join(dict.fromkeys(commands)) or "no detectadas"))
+        lines.append(
+            "TIPOS DE ARCHIVO: "
+            + ", ".join(
+                f"{ext}={count}" for ext, count in sorted(suffixes.items(), key=lambda item: (-item[1], item[0]))[:15]
+            )
+        )
+        lines.append(
+            "COMPROBACIONES POSIBLES (verifica dependencias antes de ejecutar): "
+            + ("; ".join(dict.fromkeys(commands)) or "no detectadas")
+        )
         lines.append("NOTA: inventario estático; no se ha ejecutado ni validado código.")
         return "\n".join(lines)[:MAX_READ]
 
     def read_file(self, relative: str, offset: int = 0) -> str:
         with self.path(relative).open(encoding="utf-8", errors="replace") as f:
             text = f.read(MAX_WRITE)
-        chunk = text[offset:offset + MAX_READ]
+        chunk = text[offset : offset + MAX_READ]
         chunk = "\n".join("[línea oculta: posible secreto]" if private(line) else line for line in chunk.split("\n"))
         more = len(text) - offset - MAX_READ
         return chunk + (f"\n[quedan {more} caracteres; usa offset={offset + MAX_READ}]" if more > 0 else "")
@@ -319,7 +482,11 @@ class Workspace:
             except OSError:
                 pass
             raise
-        return f"escrito {target} ({len(content)} caracteres)"
+        # Verify the write instead of trusting os.replace: the agent may only
+        # report a file as written when the bytes on disk are the requested ones.
+        if target.read_bytes() != content.encode("utf-8"):
+            raise ValueError(f"el archivo {target} no coincide con el contenido tras escribirlo")
+        return f"escrito {target} ({len(content)} caracteres, verificado)"
 
     def taint(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -333,10 +500,22 @@ class Workspace:
         return (
             lower in SECRET_FILES
             or lower.startswith((".env.", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc", "credentials"))
-            or lower in {
-                "secrets.json", "secret.json", "token.json", "service-account.json", "service_account.json",
-                "google-credentials.json", "credentials.json", "auth.json", "nuget.config", "gradle.properties",
-                "azureprofile.json", "aws_credentials", "terraform.tfstate", "terraform.tfstate.backup",
+            or lower
+            in {
+                "secrets.json",
+                "secret.json",
+                "token.json",
+                "service-account.json",
+                "service_account.json",
+                "google-credentials.json",
+                "credentials.json",
+                "auth.json",
+                "nuget.config",
+                "gradle.properties",
+                "azureprofile.json",
+                "aws_credentials",
+                "terraform.tfstate",
+                "terraform.tfstate.backup",
             }
             or lower.startswith(("firebase-adminsdk", "service-account"))
             or Path(lower).suffix in SECRET_SUFFIXES
@@ -353,7 +532,13 @@ class Workspace:
         mask_root.mkdir(parents=True, exist_ok=True)
         mounts: list[tuple[Path, str]] = []
         protected_dirs = SECRET_DIRS | {
-            BACKUPS, ".freefall-browser", "secrets", "credentials", ".cargo", ".nuget", ".m2",
+            BACKUPS,
+            ".freefall-browser",
+            "secrets",
+            "credentials",
+            ".cargo",
+            ".nuget",
+            ".m2",
         }
 
         def add_mask(relative: Path, is_dir: bool) -> None:
@@ -378,12 +563,17 @@ class Workspace:
                 if name.lower() == ".git" and current == cwd:
                     continue  # mounted separately, read-only
                 config_credentials = tuple(part.lower() for part in relative.parts[-2:]) == (".config", "gcloud")
-                sensitive_dir = (name.lower() in {item.lower() for item in protected_dirs}
-                                 or name.lower() == ".git" or config_credentials)
+                sensitive_dir = (
+                    name.lower() in {item.lower() for item in protected_dirs}
+                    or name.lower() == ".git"
+                    or config_credentials
+                )
                 is_link = path.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(path)
                 if sensitive_dir:
                     if is_link:
-                        raise ValueError(f"la ruta protegida {relative.as_posix()} es un enlace; no ejecuto el proyecto")
+                        raise ValueError(
+                            f"la ruta protegida {relative.as_posix()} es un enlace; no ejecuto el proyecto"
+                        )
                     add_mask(relative, True)
                     continue
                 if is_link:
@@ -415,10 +605,16 @@ class Workspace:
                 raise ValueError("los hooks de Git son un enlace; no ejecuto el proyecto")
         return mounts
 
-    def _container_args(self, command: str, cwd: Path, name: str,
-                        protected_mounts: list[tuple[Path, str]] | None = None) -> list[str]:
+    def _container_args(
+        self, command: str, cwd: Path, name: str, protected_mounts: list[tuple[Path, str]] | None = None
+    ) -> list[str]:
         """Build the locked-down engine invocation for an already checked folder."""
-        if not isinstance(command, str) or not command.strip() or len(command) > MAX_COMMAND_LENGTH or "\x00" in command:
+        if (
+            not isinstance(command, str)
+            or not command.strip()
+            or len(command) > MAX_COMMAND_LENGTH
+            or "\x00" in command
+        ):
             raise ValueError("comando vacío, inválido o demasiado largo")
         args = shlex.split(command)
         if len(args) > 128 or any(len(arg) > 4096 for arg in args):
@@ -439,18 +635,31 @@ class Workspace:
         network = "none"
         if rest and (program, rest[0]) in INSTALL:
             safe_options = {"--ignore-scripts", "--ignore-scripts=false"} if program == "npm" else set()
-            if any("://" in a or a.startswith("git+") or (a.startswith("-") and a not in safe_options)
-                   for a in rest[1:]):
+            if any(
+                "://" in a or a.startswith("git+") or (a.startswith("-") and a not in safe_options) for a in rest[1:]
+            ):
                 raise ValueError("instala paquetes por nombre, sin URL ni opciones personalizadas")
             network = "bridge"
             if program == "pip":
-                rest = [*rest, "--only-binary=:all:", "--no-input", "--disable-pip-version-check", "--target=/work/.deps"]
+                rest = [
+                    *rest,
+                    "--only-binary=:all:",
+                    "--no-input",
+                    "--disable-pip-version-check",
+                    "--target=/work/.deps",
+                ]
             elif program == "npm":
                 rest = [a for a in rest if a not in safe_options]
                 rest = [*rest, "--no-audit", "--no-fund", "--ignore-scripts"]
         user = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "1000:1000"
-        env = ["HOME=/tmp", "PYTHONPATH=/work/.deps", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-               "GIT_PAGER=cat", "PAGER=cat"]
+        env = [
+            "HOME=/tmp",
+            "PYTHONPATH=/work/.deps",
+            "GIT_CONFIG_NOSYSTEM=1",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_PAGER=cat",
+            "PAGER=cat",
+        ]
         mounts = ["--mount", f"type=bind,source={cwd},target=/work"]
         git_path = cwd / ".git"
         if git_path.is_dir():
@@ -467,12 +676,45 @@ class Workspace:
                 rest = [*rest[:1], "--no-ext-diff", "--no-textconv", *rest[1:]]
             # Disable repo-local helpers that could execute code during inspection.
             rest = ["-c", "core.fsmonitor=false", "-c", "core.pager=cat", *rest]
-        return [*self.engine, "run", "--rm", "--init", "--name", name, "--network", network, "--user", user,
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-                "--tmpfs", "/tmp:rw,noexec,nosuid,size=128m,mode=1777",
-                "--memory", "1536m", "--memory-swap", "1536m", "--cpus", "1.5", "--pids-limit", "128",
-                "--ulimit", "nofile=256:256", "--shm-size", "64m", *mounts, "--workdir", "/work",
-                *[x for e in env for x in ("-e", e)], "--entrypoint", program, image, *rest]
+        return [
+            *self.engine,
+            "run",
+            "--rm",
+            "--init",
+            "--name",
+            name,
+            "--network",
+            network,
+            "--user",
+            user,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=128m,mode=1777",
+            "--memory",
+            "1536m",
+            "--memory-swap",
+            "1536m",
+            "--cpus",
+            "1.5",
+            "--pids-limit",
+            "128",
+            "--ulimit",
+            "nofile=256:256",
+            "--shm-size",
+            "64m",
+            *mounts,
+            "--workdir",
+            "/work",
+            *[x for e in env for x in ("-e", e)],
+            "--entrypoint",
+            program,
+            image,
+            *rest,
+        ]
 
     def container(self, command: str, folder: str, name: str) -> list[str]:
         """The full engine command line for `command` run inside `folder`."""
@@ -485,7 +727,12 @@ class Workspace:
         The command is passed as one argv element (never through cmd.exe).
         Windows ACLs and UAC remain in force; Freefall does not auto-elevate.
         """
-        if not isinstance(command, str) or not command.strip() or len(command) > MAX_COMMAND_LENGTH or "\x00" in command:
+        if (
+            not isinstance(command, str)
+            or not command.strip()
+            or len(command) > MAX_COMMAND_LENGTH
+            or "\x00" in command
+        ):
             raise ValueError("comando vacío, inválido o demasiado largo")
         shell = shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
         if not shell and os.name == "nt":
@@ -519,22 +766,62 @@ class Workspace:
             args = self._native_powershell_args(command)
             return self._execute(args, None, timeout, active, cwd=cwd)
         if not self.engine:
-            raise ValueError("no hay ejecutor disponible: habilita PowerShell nativo en Windows o instala Docker/Podman")
+            raise ValueError(
+                "no hay ejecutor disponible: habilita PowerShell nativo en Windows o instala Docker/Podman"
+            )
         name = f"freefall-{uuid.uuid4().hex[:12]}"
         with tempfile.TemporaryDirectory(prefix="freefall-mask-") as temp:
             masks = self._protected_mounts(cwd, Path(temp))
             args = self._container_args(command, cwd, name, masks)
             return self._execute(args, name, timeout, active, cwd=None)
 
-    def _execute(self, args: list[str], name: str | None, timeout: float, active,
-                 cwd: Path | None = None) -> tuple[bool, str]:
-        captured = bytearray()
+    def _popen(self, args: list[str], cwd: Path | None = None) -> subprocess.Popen:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        return subprocess.Popen(
+            args,
+            cwd=str(cwd) if cwd else None,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            start_new_session=os.name != "nt",
+            creationflags=creationflags,
+        )
+
+    def spawn(self, command: str, folder: str = ".") -> Spawned:
+        """Start `command` without waiting; the caller reads and reaps it.
+
+        Uses the same executor, folder rules and container isolation as
+        `run`. The caller owns the returned handle and must call `terminate`
+        or `close` when it stops supervising the process.
+        """
+        if (self.root / TAINT).exists():
+            raise ValueError(f"se detectó contenido hostil; revisa los archivos y borra {TAINT} para ejecutar")
+        cwd = self.execution_folder(folder)
+        if self.native:
+            return Spawned(self._popen(self._native_powershell_args(command), cwd=cwd))
+        if not self.engine:
+            raise ValueError(
+                "no hay ejecutor disponible: habilita PowerShell nativo en Windows o instala Docker/Podman"
+            )
+        name = f"freefall-{uuid.uuid4().hex[:12]}"
+        temp = tempfile.TemporaryDirectory(prefix="freefall-mask-")
+        try:
+            masks = self._protected_mounts(cwd, Path(temp.name))
+            args = self._container_args(command, cwd, name, masks)
+            return Spawned(self._popen(args), self.engine, name, temp)
+        except Exception:
+            temp.cleanup()
+            raise
+
+    def _execute(
+        self, args: list[str], name: str | None, timeout: float, active, cwd: Path | None = None
+    ) -> tuple[bool, str]:
+        head = bytearray()
+        tail = bytearray()
         total_output = 0
         overflow = threading.Event()
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-        proc = subprocess.Popen(args, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
-                                start_new_session=os.name != "nt", creationflags=creationflags)
+        proc = self._popen(args, cwd=cwd)
 
         def drain() -> None:
             nonlocal total_output
@@ -544,9 +831,14 @@ class Workspace:
                 if not chunk:
                     break
                 total_output += len(chunk)
-                captured.extend(chunk)
-                if len(captured) > MAX_READ:
-                    del captured[:-MAX_READ]
+                if len(head) < MAX_OUTPUT_HEAD:
+                    take = min(len(chunk), MAX_OUTPUT_HEAD - len(head))
+                    head.extend(chunk[:take])
+                    chunk = chunk[take:]
+                if chunk:
+                    tail.extend(chunk)
+                    if len(tail) > MAX_OUTPUT_TAIL:
+                        del tail[:-MAX_OUTPUT_TAIL]
                 if total_output > MAX_COMMAND_OUTPUT:
                     overflow.set()
             proc.stdout.close()
@@ -559,8 +851,15 @@ class Workspace:
                 enabled = bool(active())
             except Exception:
                 enabled = False
-            why = ("detenido" if not enabled else "tiempo agotado" if time.monotonic() > end
-                   else "salida demasiado grande" if overflow.is_set() else "")
+            why = (
+                "detenido"
+                if not enabled
+                else "tiempo agotado"
+                if time.monotonic() > end
+                else "salida demasiado grande"
+                if overflow.is_set()
+                else ""
+            )
             if why:  # killing the client alone would leave the container running
                 if name and self.engine:
                     try:
@@ -578,7 +877,19 @@ class Workspace:
             why = why or "salida del proceso no finalizó"
         if not why and overflow.is_set():
             why = "salida demasiado grande"
-        text = bytes(captured).decode("utf-8", "replace")
+        omitted = total_output - len(head) - len(tail)
+        head_text = bytes(head).decode("utf-8", "replace")
+        tail_text = bytes(tail).decode("utf-8", "replace")
+        if omitted > 0:
+            cut = head_text.rfind("\n")
+            if cut >= 0:
+                head_text = head_text[:cut]
+            cut = tail_text.find("\n")
+            if cut >= 0:
+                tail_text = tail_text[cut + 1 :]
+            text = f"{head_text}\n[... {omitted} bytes intermedios omitidos ...]\n{tail_text}"
+        else:
+            text = head_text + tail_text
         text = "\n".join("[línea oculta: posible secreto]" if private(line) else line for line in text.split("\n"))
         return proc.returncode == 0 and not why, f"código {proc.returncode} {why}\n{text}"
 
@@ -652,16 +963,23 @@ class Workspace:
             except (OSError, ValueError):
                 skipped += 1  # locked, oversized or malformed cache; keep working on other candidates
         mib = total_bytes / (1024 * 1024)
-        return (f"Limpieza automática de artefactos generados: {removed} carpetas, "
-                f"{files} archivos, {mib:.1f} MiB recuperables; {skipped} omitidos. "
-                + ("Carpetas: " + ", ".join(removed_names[:20]) if removed_names else "No había cachés que limpiar."))
+        return (
+            f"Limpieza automática de artefactos generados: {removed} carpetas, "
+            f"{files} archivos, {mib:.1f} MiB recuperables; {skipped} omitidos. "
+            + ("Carpetas: " + ", ".join(removed_names[:20]) if removed_names else "No había cachés que limpiar.")
+        )
 
     def clean_temp(self, older_than_days: int = 14) -> str:
         """Clean stale, recognisably temporary items from the current user's
         OS temp directory. Personal documents and executable installers are skipped.
         Active/locked items and links are left untouched.
         """
-        if isinstance(older_than_days, bool) or not isinstance(older_than_days, (int, float))                 or int(older_than_days) != older_than_days or not 7 <= older_than_days <= 365:
+        if (
+            isinstance(older_than_days, bool)
+            or not isinstance(older_than_days, (int, float))
+            or int(older_than_days) != older_than_days
+            or not 7 <= older_than_days <= 365
+        ):
             raise ValueError("older_than_days debe estar entre 7 y 365")
         temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
         home = Path.home().resolve()
@@ -676,7 +994,9 @@ class Workspace:
         candidates: list[Path] = []
         for item in temp_root.iterdir():
             name = item.name.lower()
-            if self._is_reparse(item) or any(x in name for x in ("credential", "password", "secret", "wallet", "backup", "keepass")):
+            if self._is_reparse(item) or any(
+                x in name for x in ("credential", "password", "secret", "wallet", "backup", "keepass")
+            ):
                 continue
             try:
                 info = item.stat(follow_symlinks=False)
@@ -713,9 +1033,11 @@ class Workspace:
                 total_bytes += size
             except (OSError, ValueError):
                 skipped += 1
-        return (f"Limpieza automática de temporales antiguos (>{int(older_than_days)} días): "
-                f"{removed} elementos, {files} archivos, {total_bytes / (1024 * 1024):.1f} MiB liberados; "
-                f"{skipped} omitidos por estar protegidos o en uso.")
+        return (
+            f"Limpieza automática de temporales antiguos (>{int(older_than_days)} días): "
+            f"{removed} elementos, {files} archivos, {total_bytes / (1024 * 1024):.1f} MiB liberados; "
+            f"{skipped} omitidos por estar protegidos o en uso."
+        )
 
     def save_download(self, relative: str, data: bytes) -> str:
         target = self.path(relative)
@@ -742,7 +1064,7 @@ class Workspace:
                 os.link(tmp_name, target)
                 created_target = True
             except FileExistsError:
-                raise ValueError("ese archivo ya existe; usa otro nombre")
+                raise ValueError("ese archivo ya existe; usa otro nombre") from None
             except OSError:
                 # Filesystems without hard-link support: retain no-clobber semantics.
                 out_fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -767,10 +1089,14 @@ def _kill(proc: subprocess.Popen) -> None:
     """The whole process tree, not just the parent."""
     if os.name == "nt":
         taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
-        subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except OSError:
             pass
-    proc.kill()
+    try:
+        proc.kill()
+    except OSError:
+        pass

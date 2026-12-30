@@ -55,8 +55,9 @@ class Decision:
         return self.outcome == UNCERTAIN
 
 
-def decide_action(action: object, ctx: dict | None = None, *, task: str = "",
-                  tainted: bool = False, trusted: bool = True) -> Decision:
+def decide_action(
+    action: object, ctx: dict | None = None, *, task: str = "", tainted: bool = False, trusted: bool = True
+) -> Decision:
     """Policy for one agent action (agent.py and the Windows app)."""
     problem = actions.validate(action)
     if problem:
@@ -94,21 +95,26 @@ def decide_research(action: dict, task: str = "", tainted: bool = False) -> Deci
     return Decision(ALLOW, "investigación web")
 
 
-def decide_local(action: dict, tainted: bool = False, run_allowed: bool = False, *,
-                 native_execution: bool = False, task: str = "", trusted: bool = True) -> Decision:
+def decide_local(
+    action: dict,
+    tainted: bool = False,
+    run_allowed: bool = False,
+    *,
+    native_execution: bool = False,
+    task: str = "",
+    trusted: bool = True,
+) -> Decision:
     """Policy for local tools and commands executed on the user's Windows host."""
     problem = actions.validate(action)
     if problem:
         return Decision(ERROR, problem)
     kind = action["action"]
-    if tainted and kind in ("run", "clean_generated", "clean_temp", "remember", "forget"):
+    if tainted and kind in ("run", "job_start", "clean_generated", "clean_temp", "remember", "forget"):
         return Decision(BLOCK, "había contenido hostil en esta tarea")
-    if kind == "run" and not run_allowed:
+    if kind in ("run", "job_start") and not run_allowed:
         return Decision(ERROR, "no hay un ejecutor disponible en esta instalación")
-    if kind == "run" and native_execution:
-        shell_result = risk.classify_shell_command(
-            action.get("command", ""), task, trusted=trusted, tainted=tainted
-        )
+    if kind in ("run", "job_start") and native_execution:
+        shell_result = risk.classify_shell_command(action.get("command", ""), task, trusted=trusted, tainted=tainted)
         if shell_result.level == HIGH:
             return Decision(BLOCK, shell_result.reason, shell_result.level)
     if kind == "browser":
@@ -121,8 +127,7 @@ def decide_local(action: dict, tainted: bool = False, run_allowed: bool = False,
     return Decision(ALLOW, "herramienta local")
 
 
-def decide_verdict(verdict_action: str, reason: str = "", risk_score=None, *,
-                   uncertain: bool = False) -> Decision:
+def decide_verdict(verdict_action: str, reason: str = "", risk_score=None, *, uncertain: bool = False) -> Decision:
     """Policy for a Brain / safety gate verdict.
 
     The gate's "confirm" means it found a critical or ambiguous line. V10.1

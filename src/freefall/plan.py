@@ -23,9 +23,16 @@ from .storage import atomic_write_json, file_lock
 
 MAX_STEPS, MAX_FAILS, MAX_RECOVERIES = 30, 3, 2
 MAX_GOAL, MAX_STEP, MAX_EVIDENCE = 1000, 300, 500
+MAX_CRITERIA, MAX_CRITERION = 12, 240
 STATUSES = {"pending", "done", "blocked"}
 KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
 PHONE = re.compile(r"(?<![\w])(?:\+?\d{1,3}[ .()/-]?)?(?:\d[ .()/-]?){8,12}(?![\w])")
+# A follow-up keeps the unfinished plan; a different request starts its own.
+CONTINUATION = re.compile(
+    r"(?i)\b(?:contin[uú]a|contin[uú]e|sigue|sigues|retoma|reanuda|prosigue|lo mismo|como antes|"
+    r"termina|acaba|reintenta|vuelve a intentar|int[eé]ntalo de nuevo|retry|"
+    r"where were we|continue|resume|carry on|go on)\b"
+)
 
 
 def _safe_source(url: object) -> bool:
@@ -70,6 +77,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _criteria(value: object) -> list[str]:
+    """Measurable success criteria, one per line or separated by semicolons."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        parts = re.split(r"\r?\n|;", value)
+    elif isinstance(value, (list, tuple)):
+        parts = [str(item) for item in value]
+    else:
+        raise ValueError("criterios inválidos")
+    out: list[str] = []
+    for part in parts:
+        text = _scrub(" ".join(part.split()))[:MAX_CRITERION].strip()
+        if text and text not in out:
+            out.append(text)
+    if len(out) > MAX_CRITERIA:
+        raise ValueError(f"demasiados criterios (máx. {MAX_CRITERIA})")
+    return out
+
+
 class Plan:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path else None
@@ -85,7 +112,9 @@ class Plan:
         return {
             "version": 2,
             "id": uuid.uuid4().hex,
+            "request": "",
             "goal": "",
+            "criteria": [],
             "created": now,
             "updated": now,
             "steps": {},
@@ -130,6 +159,10 @@ class Plan:
         goal = raw.get("goal", "")
         if not isinstance(goal, str) or len(goal) > MAX_GOAL:
             raise ValueError("objetivo inválido")
+        request = raw.get("request", "")
+        if not isinstance(request, str) or len(request) > MAX_GOAL:
+            raise ValueError("petición inválida")
+        criteria = _criteria(raw.get("criteria", []))
         steps: dict[str, dict] = {}
         for key, source in raw["steps"].items():
             if not isinstance(key, str) or not KEY.fullmatch(key) or not isinstance(source, dict):
@@ -201,7 +234,9 @@ class Plan:
         return {
             "version": 2,
             "id": raw.get("id") if isinstance(raw.get("id"), str) else uuid.uuid4().hex,
+            "request": request,
             "goal": goal,
+            "criteria": criteria,
             "created": raw.get("created") if isinstance(raw.get("created"), str) else _now(),
             "updated": raw.get("updated") if isinstance(raw.get("updated"), str) else _now(),
             "steps": steps,
@@ -271,7 +306,53 @@ class Plan:
                 and all(self.data["steps"][dep]["status"] == "done" for dep in step["deps"])
             ]
 
-    def set(self, text: str, goal: str) -> str:
+    def begin(self, request: str) -> str:
+        """Bind the persistent plan to the user's current objective.
+
+        A different request must not inherit the previous objective's steps:
+        that made a new task look half-done and could make the verifier accept
+        old evidence. A short follow-up ("continue", "retoma") keeps the plan.
+        Returns "same", "new", "resumed" or "reset".
+        """
+        with self._lock:
+            if not isinstance(request, str):
+                raise ValueError("la petición debe ser texto")
+            request = request.strip()[:MAX_GOAL]
+            if not request:
+                raise ValueError("la petición está vacía")
+            old_request = self.data.get("request") or self.data.get("goal") or ""
+            old_goal = self.data.get("goal") or ""
+            if not old_request:
+                self.data["request"] = request
+                if not old_goal:
+                    self.data["goal"] = request
+                self.save()
+                return "new"
+            if old_request == request:
+                return "same"
+            if CONTINUATION.search(request):
+                self.data["request"] = old_request
+                self._event("plan_resumed", detail=request)
+                self.save()
+                return "resumed"
+            self._event("objective_changed", detail=f"anterior: {old_goal or old_request}")
+            self.data.update(
+                request=request,
+                goal=request,
+                criteria=[],
+                steps={},
+                sources=[],
+                texts={},
+            )
+            self.save()
+            return "reset"
+
+    def criteria_text(self) -> str:
+        with self._lock:
+            criteria = self.data.get("criteria") or []
+            return "\n".join(f"- {item}" for item in criteria) or "(sin criterios explícitos)"
+
+    def set(self, text: str, goal: str, criteria: str = "") -> str:
         """Parse `id | deps | description`; a plain line depends on the prior line."""
         with self._lock:
             if not isinstance(text, str) or not isinstance(goal, str):
@@ -279,6 +360,7 @@ class Plan:
             goal = goal.strip()[:MAX_GOAL]
             if not goal:
                 raise ValueError("el objetivo del plan está vacío")
+            success = _criteria(criteria)
             lines = [line.strip() for line in text.splitlines() if line.strip()]
             if not 0 < len(lines) <= MAX_STEPS:
                 raise ValueError(f"el plan necesita entre 1 y {MAX_STEPS} pasos")
@@ -324,10 +406,15 @@ class Plan:
                     step.update(status="pending", evidence="")
 
             if new_goal:
-                self.data.update(sources=[], texts={})
+                self.data.update(sources=[], texts={}, criteria=success)
                 self._event("new_goal", detail=goal)
             elif self.data.get("steps") != steps:
+                if success:
+                    self.data["criteria"] = success
                 self._event("plan_updated", detail=f"{len(steps)} pasos")
+            elif success and success != self.data.get("criteria"):
+                self.data["criteria"] = success
+                self._event("criteria_updated", detail=f"{len(success)} criterios")
             self.data.update(goal=goal, steps=steps)
             self.save()
             return self.render()
@@ -425,9 +512,14 @@ class Plan:
 
     def render(self) -> str:
         with self._lock:
+            criteria = self.data.get("criteria") or []
             if not self.pending():
-                return "(sin plan pendiente)"
+                if not criteria:
+                    return "(sin plan pendiente)"
+                return "OBJETIVO: " + self.data["goal"] + "\nCRITERIOS DE ÉXITO:\n" + self.criteria_text()
             lines = [f"OBJETIVO: {self.data['goal']}"]
+            if criteria:
+                lines.append("CRITERIOS DE ÉXITO:\n" + self.criteria_text())
             ready = set(self.ready())
             for key, step in self.data["steps"].items():
                 after = f" (depende de {', '.join(step['deps'])})" if step["deps"] else ""

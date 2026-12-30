@@ -34,6 +34,14 @@
 - El agente no puede declarar el objetivo cumplido mientras haya un trabajo en ejecución. La verificación final recibe únicamente la evidencia del objetivo actual, y debe comprobar el resultado real: un código de salida 0 no demuestra por sí solo que el objetivo se haya logrado.
 - Revocar el control del escritorio, cerrar Freefall, pedir una aclaración o detener la tarea cancela los trabajos supervisados; la cancelación espera la confirmación de que el proceso terminó y, si no puede confirmarlo, lo marca como fallido en lugar de fingir que se detuvo. El cierre del proceso principal también termina sus procesos hijos.
 
+## Plan, criterios y cuaderno de ejecución
+
+- El plan persistente se vincula al objetivo que lo creó (`tasks.json`, esquema v2). Una petición distinta no hereda los pasos ni la evidencia de una tarea anterior; una continuación explícita ("continúa", "sigue", "reintenta") conserva el plan pendiente.
+- Un plan puede declarar criterios de éxito medibles. Se guardan con el plan, se muestran en cada turno y se incluyen en la verificación final; el verificador debe comprobar cada criterio y no puede dar por bueno un objetivo parcial.
+- El cuaderno (`journal.json`) guarda, por objetivo, las acciones intentadas, su resultado, el detalle observado y qué resultados son evidencia. Está acotado, redacta credenciales y valores escritos, y archiva el objetivo anterior al empezar uno nuevo para que su salida no demuestre el nuevo objetivo.
+- Al arrancar, un cuaderno que había quedado activo se marca como interrumpido. El agente puede ver qué se intentó, qué falló y qué quedó pendiente antes de decidir si retoma o empieza de nuevo.
+- El cuaderno es auxiliar: un fallo al guardarlo no impide ejecutar ni oculta el resultado real de la tarea.
+
 ## Recuperación de errores del modelo
 
 - Una acción desconocida, un JSON mal formado o una llamada con argumentos inválidos no se ejecuta y no termina la tarea inmediatamente. El agente recibe el error real, un límite de tres turnos para corregirlo y puede elegir otra herramienta o cambiar de estrategia.

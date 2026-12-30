@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from freefall.agent import Agent, parse_actions, risk_of
+from freefall.plan import Plan
 from freefall.risk import classify
 
 
@@ -59,6 +60,51 @@ def test_multi_step_then_verified_and_remembered(tmp_path):
 def test_done_is_not_trusted_without_verification():
     model = Model(*[[{"action": "done"}], verdict("partial")] * 3)
     assert run(model)[0][0] == "Completado parcialmente"
+
+
+def test_a_new_objective_does_not_inherit_the_previous_plan(tmp_path):
+    plan = Plan(tmp_path / "tasks.json")
+    plan.begin("instala la aplicación")
+    plan.set("a||instalar", "instala la aplicación", "la aplicación abre")
+    model = Model([{"action": "reply", "text": "vale"}])
+
+    async def window(_message):
+        return {"ok": True, "elements": []}
+
+    agent = Agent(model, window, tmp_path / "history.jsonl", plan=plan)
+    assert asyncio.run(agent.run("busca vuelos baratos")) == ("Respuesta", "vale")
+    assert plan.data["request"] == "busca vuelos baratos"
+    assert plan.pending() == []
+    assert "instalar" not in model.seen[0][1].content
+
+
+def test_a_continuation_keeps_the_unfinished_plan(tmp_path):
+    plan = Plan(tmp_path / "tasks.json")
+    plan.begin("instala la aplicación")
+    plan.set("a||instalar", "instala la aplicación")
+    assert plan.begin("continúa con lo pendiente") == "resumed"
+    assert plan.pending() == ["a"]
+    assert plan.data["request"] == "instala la aplicación"
+
+
+def test_success_criteria_are_persisted_and_checked_before_verification(tmp_path):
+    plan = Plan(tmp_path / "tasks.json")
+    plan.begin("instala la aplicación")
+    plan.set("a||instalar", "instala la aplicación", "la aplicación abre\nlos datos siguen ahí")
+    assert plan.data["criteria"] == ["la aplicación abre", "los datos siguen ahí"]
+    assert "CRITERIOS DE ÉXITO" in plan.render()
+    plan.update("a", "done", "abierta y datos comprobados", True)
+
+    model = Model([{"action": "done"}], verdict("verified"))
+
+    async def window(_message):
+        return {"ok": True, "elements": []}
+
+    agent = Agent(model, window, tmp_path / "history.jsonl", plan=plan)
+    assert asyncio.run(agent.run("instala la aplicación"))[0] == "Completado y verificado"
+    proof = model.seen[-1][1].content
+    assert "CRITERIOS DE ÉXITO" in proof
+    assert "la aplicación abre" in proof and "los datos siguen ahí" in proof
 
 
 def test_a_malformed_action_is_corrected_instead_of_aborting_the_task():

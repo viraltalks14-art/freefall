@@ -70,6 +70,11 @@ def known(kind: Any) -> bool:
     return isinstance(kind, str) and (kind in ACTION_SPECS or kind in LOCAL_SPECS)
 
 
+def unsupported(action: Any) -> bool:
+    """True when the model named an action outside the registered catalog."""
+    return not (isinstance(action, dict) and known(action.get("action")))
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 

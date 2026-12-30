@@ -107,13 +107,13 @@ def test_success_criteria_are_persisted_and_checked_before_verification(tmp_path
     assert "la aplicación abre" in proof and "los datos siguen ahí" in proof
 
 
-def test_a_malformed_action_is_corrected_instead_of_aborting_the_task():
-    model = Model([{"action": "not_a_tool"}], [{"action": "reply", "text": "vale"}])
+def test_a_malformed_known_action_is_corrected_instead_of_aborting_the_task():
+    model = Model([{"action": "read_file"}], [{"action": "reply", "text": "vale"}])
     assert run(model)[0] == ("Respuesta", "vale")
 
 
 def test_three_malformed_turns_are_reported_as_an_error():
-    model = Model(*[[{"action": "not_a_tool"}]] * 3)
+    model = Model(*[[{"action": "read_file"}]] * 3)
     assert run(model)[0][0] == "Error"
 
 

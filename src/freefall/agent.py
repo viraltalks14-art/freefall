@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from . import claims, fast, jobs as jobs_module, journal as journal_module, policy, timings, trust as trust_store, web
-from .actions import DESKTOP_ACTIONS, LOCAL_ACTIONS, validate
+from .actions import DESKTOP_ACTIONS, LOCAL_ACTIONS, unsupported, validate
 from .memory import Memory
 from .browser import Browser
 from .plan import Plan
@@ -927,6 +927,11 @@ class Agent:
                         await self.notify("error", f"Error técnico: {problem}", a)
                         log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> ERROR TÉCNICO {problem}")
                         self.note_action(a, "ERROR TÉCNICO", problem)
+                        if unsupported(a):
+                            # An invented tool cannot be corrected by another
+                            # model call, and must never be treated as a
+                            # provider outage or a confirmation request.
+                            return "Error", problem
                         bad = problem
                         continue  # other safe actions of the batch can still run
                     signature = json.dumps(strip_metadata(a), sort_keys=True, ensure_ascii=False)

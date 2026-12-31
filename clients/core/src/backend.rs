@@ -81,7 +81,9 @@ pub trait Input {
         Vec::new()
     }
     /// Current system pointer position for client.state.
-    fn pointer(&self) -> Point { Point { x: 0.0, y: 0.0 } }
+    fn pointer(&self) -> Point {
+        Point { x: 0.0, y: 0.0 }
+    }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release
     /// all` and exit. A backend whose post fails part way through also

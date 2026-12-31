@@ -302,14 +302,8 @@ fn queries_never_read_other_apps_and_confirmations_do_not_exist() {
         "confirm.request",
         json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
     );
-    assert!(
-        c.pump(T).is_err(),
-        "removed confirmation requests must be rejected"
-    );
-    assert!(
-        brain.idle(),
-        "the client must not reply to removed confirmation events"
-    );
+    assert!(c.pump(T).is_err(), "removed confirmation requests must be rejected");
+    assert!(brain.idle(), "the client must not reply to removed confirmation events");
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
     assert_eq!(
@@ -941,9 +935,23 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other), Some("other.exe".into()), None).unwrap();
+    c.send_state(
+        vec![],
+        Point { x: 1.0, y: 2.0 },
+        Some(other),
+        Some("other.exe".into()),
+        None,
+    )
+    .unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP), Some("target.exe".into()), None).unwrap();
+    c.send_state(
+        vec![],
+        Point { x: 1.0, y: 2.0 },
+        Some(APP),
+        Some("target.exe".into()),
+        None,
+    )
+    .unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
 

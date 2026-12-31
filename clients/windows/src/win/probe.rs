@@ -235,9 +235,14 @@ impl ProcessProbe for WinProbe {
         // identity with creation time so a recycled PID cannot match.
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         let (pid, _) = owner_of(hwnd);
-        Some(TargetBinding { pid, start_time: start_time(pid)? })
+        Some(TargetBinding {
+            pid,
+            start_time: start_time(pid)?,
+        })
     }
-    fn image_path(&self, pid: u32) -> Option<String> { image_path(pid) }
+    fn image_path(&self, pid: u32) -> Option<String> {
+        image_path(pid)
+    }
 }
 
 #[cfg(test)]

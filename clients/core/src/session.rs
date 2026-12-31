@@ -135,21 +135,50 @@ const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
 fn focused_wire(roots: &[privacy::AxNode], target: TargetBinding) -> Option<AxFocus> {
-    fn find<'a>(nodes: &'a [privacy::AxNode], target: TargetBinding, dialog: Option<&'a privacy::AxNode>) -> Option<(&'a privacy::AxNode, Option<&'a privacy::AxNode>)> {
+    fn find<'a>(
+        nodes: &'a [privacy::AxNode],
+        target: TargetBinding,
+        dialog: Option<&'a privacy::AxNode>,
+    ) -> Option<(&'a privacy::AxNode, Option<&'a privacy::AxNode>)> {
         for node in nodes {
-            if node.owner != Some(target) { continue; }
+            if node.owner != Some(target) {
+                continue;
+            }
             let here = if node.dialog { Some(node) } else { dialog };
-            if node.focused { return Some((node, here)); }
-            if let Some(found) = find(&node.children, target, here) { return Some(found); }
+            if node.focused {
+                return Some((node, here));
+            }
+            if let Some(found) = find(&node.children, target, here) {
+                return Some(found);
+            }
         }
         None
     }
     let (node, dialog) = find(roots, target, None)?;
-    let title = if node.secure { String::new() } else {
-        node.title.as_deref().or(node.label.as_deref()).unwrap_or_default().chars().take(200).collect()
+    let title = if node.secure {
+        String::new()
+    } else {
+        node.title
+            .as_deref()
+            .or(node.label.as_deref())
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect()
     };
-    let context = dialog.map(|d| privacy::dialog_text(d, target)).filter(|s| !s.is_empty());
-    Some(AxFocus { role: if node.secure { "password".into() } else { node.role.clone() }, title, context, after_cmd: None })
+    let context = dialog
+        .map(|d| privacy::dialog_text(d, target))
+        .filter(|s| !s.is_empty());
+    Some(AxFocus {
+        role: if node.secure {
+            "password".into()
+        } else {
+            node.role.clone()
+        },
+        title,
+        context,
+        after_cmd: None,
+    })
 }
 
 const POINTER_REFUSAL_HINT: &str =
@@ -452,23 +481,39 @@ impl<T: Transport> Client<T> {
         }
         let tree = if let Some(target) = self.binding() {
             Some(self.send_table(target, seq, plan.region, size)?)
-        } else { None };
+        } else {
+            None
+        };
         // Keep Brain's policy context current. In FullScreen mode only held
         // keys/pointer are reported; app identity and UIA are Private-only.
         let frontmost = self.b.probe.foreground();
         let after_cmd = self.results.last().map(|r| r.cmd_id.clone());
         let focus = if let Some(target) = self.binding().filter(|t| frontmost == Some(*t)) {
-            tree.as_deref().and_then(|tree| focused_wire(tree, target))
-                .map(|mut f| { f.after_cmd = after_cmd; f })
-        } else { None };
-        let app = self.binding().filter(|t| frontmost == Some(*t))
+            tree.as_deref()
+                .and_then(|tree| focused_wire(tree, target))
+                .map(|mut f| {
+                    f.after_cmd = after_cmd;
+                    f
+                })
+        } else {
+            None
+        };
+        let app = self
+            .binding()
+            .filter(|t| frontmost == Some(*t))
             .and_then(|t| self.b.probe.image_path(t.pid))
             .and_then(|p| std::path::Path::new(&p).file_name()?.to_str().map(str::to_string));
         self.send_state(self.b.input.held(), self.b.input.pointer(), frontmost, app, focus)?;
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<Vec<privacy::AxNode>, String> {
+    fn send_table(
+        &mut self,
+        target: TargetBinding,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+    ) -> Result<Vec<privacy::AxNode>, String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))

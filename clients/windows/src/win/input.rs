@@ -791,8 +791,14 @@ impl Input for WinInput {
 
     fn pointer(&self) -> Point {
         let mut p = POINT::default();
-        if unsafe { GetCursorPos(&mut p) }.is_ok() { Point { x: p.x as f64, y: p.y as f64 } }
-        else { Point { x: 0.0, y: 0.0 } }
+        if unsafe { GetCursorPos(&mut p) }.is_ok() {
+            Point {
+                x: p.x as f64,
+                y: p.y as f64,
+            }
+        } else {
+            Point { x: 0.0, y: 0.0 }
+        }
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {

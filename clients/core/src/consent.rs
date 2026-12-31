@@ -249,7 +249,12 @@ mod tests {
 
     #[test]
     fn drive_needs_the_exact_word_even_with_yes() {
-        for (answer, ok) in [(Some("DRIVE\r\n"), true), (Some("drive"), false), (Some(""), false), (None, false)] {
+        for (answer, ok) in [
+            (Some("DRIVE\r\n"), true),
+            (Some("drive"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
             let answer = answer.map(str::to_string);
             let mut gate = Gate::new(None, true, Box::new(move |_, _| answer.clone()));
             assert_eq!(gate.confirm_drive(&mut |_| {}, &mut || {}).is_ok(), ok);

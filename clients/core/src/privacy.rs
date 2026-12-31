@@ -335,9 +335,13 @@ pub fn plan_capture(
 pub trait ProcessProbe {
     fn start_time(&self, pid: u32) -> Option<u64>;
     /// Foreground process instance, including creation time to prevent PID reuse.
-    fn foreground(&self) -> Option<TargetBinding> { None }
+    fn foreground(&self) -> Option<TargetBinding> {
+        None
+    }
     /// Executable image path; only sent when `foreground` matches the private target.
-    fn image_path(&self, _pid: u32) -> Option<String> { None }
+    fn image_path(&self, _pid: u32) -> Option<String> {
+        None
+    }
 }
 
 /// Checks every frame before it is sent. In Private mode the first frame from

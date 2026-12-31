@@ -22,7 +22,7 @@ def test_conservative_noncritical_verdict_runs_without_prompt_by_default(monkeyp
     gate = SafetyGate(live=True, platform="windows")
     command = parse_line("press a")
     verdict = Verdict("confirm", "model risk threshold reached", 0.9)
-    result = gate.ordered_verdict(command, verdict)
+    result = asyncio.run(gate.finalize(command, verdict))
     assert result.action == "allow"
     assert "confirmations off" in result.reason
 

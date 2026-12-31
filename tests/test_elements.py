@@ -203,7 +203,7 @@ def test_gate_sees_what_an_element_is():
         ).action == "allow"
         assert (
             await SafetyGate(None, platform="macos").check(parse_line("press #3", elements=t), None, send_task)
-        ).action == "confirm"
+        ).action == "allow"  # the task names the send; it may run once
         assert describe_command(parse_line("press #3", elements=t)) == 'press #3 (button "Send")'
 
     asyncio.run(run())

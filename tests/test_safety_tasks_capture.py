@@ -222,7 +222,8 @@ def test_rule_confirm_beats_low_risk():
 def test_decider_risk_threshold_and_normalization():
     gate = SafetyGate(FakeDecider({"risk": 4}), threshold=0.6, levels=5, platform="macos")
     v = run(gate.check(parse_line("click 10 10")))
-    assert v.action == "allow" and v.risk == 1.0 and "confirmations off" in v.reason
+    # With confirmations on, a high-risk pixel line still gets its verdict.
+    assert v.action == "confirm" and v.risk == 1.0
     v = run(SafetyGate(FakeDecider({"risk": 1}), levels=5, platform="macos").check(parse_line("click 10 10")))
     assert v.action == "allow" and v.risk == 0.25
 
@@ -273,7 +274,7 @@ def test_only_irreversible_actions_ask():
 def test_confirmations_off_never_asks_but_deny_rules_hold():
     gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False, platform="macos")
     v = run(gate.check(parse_line("click 10 10")))
-    assert v.action == "allow" and "confirmations off" in v.reason and v.risk == 1.0
+    assert v.action == "deny" and v.policy_block and v.risk == 1.0
     # V10.1 blocks the critical delete non-modally even with confirmations off.
     assert run(gate.check(parse_line("press cmd+delete"))).action == "deny"
     assert run(gate.check(parse_line('type "sudo rm -rf /"'))).action == "deny"

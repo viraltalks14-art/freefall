@@ -29,7 +29,7 @@ from freefall.telemetry import Telemetry
 from freefall.types import Frame
 
 from brain_host import as_brain_host
-from test_server import ack, frame, send, until
+from test_server import blocked, frame, send, until
 from ws_test_server import socket_dir, ws_connection
 
 PLATFORMS = ("macos", "windows", "linux")
@@ -98,19 +98,12 @@ def test_secure_field_blocks_without_prompt_retry_or_secret_leak(monkeypatch, pl
             session.typed_line.text = "previous text"
             seen: list[dict] = []
             work = asyncio.create_task(session.call("act", lines=[f'type "{secret}"', "press return"]))
-            first = (await until(ws, "computer.commands"))["cmds"][0]
-            seen.append({"type": "computer.commands", "data": {"cmds": [first]}})
-            assert first["line"] == f'type "{secret}"'
-            assert "confirmed" not in first
-            await send(
-                ws,
-                "computer.command.results",
-                results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error="secure_field")],
-            )
+            q = await blocked(ws)
+            assert "the focused element is unknown" in q["summary"], q
             result = await work
             await _quiet(ws, seen)
-            assert result
-            assert len(_commands(seen)) == 1, _commands(seen)
+            assert result and "denied" in result[0], result
+            assert len(_commands(seen)) == 0, _commands(seen)
             _assert_no_confirmation(seen)
             assert session.typed_line.text == "previous text"
             assert secret not in session.typed_line.text
@@ -265,17 +258,12 @@ def test_two_sensitive_lines_stop_after_first_without_prompt(monkeypatch):
         async with _client("macos", monkeypatch) as (ws, session):
             seen: list[dict] = []
             work = asyncio.create_task(session.call("act", lines=['type "hunter2"', 'type "hunter3"']))
-            first = (await until(ws, "computer.commands"))["cmds"][0]
-            seen.append({"type": "computer.commands", "data": {"cmds": [first]}})
-            await send(
-                ws,
-                "computer.command.results",
-                results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error="secure_field")],
-            )
+            q = await blocked(ws)
+            assert "the focused element is unknown" in q["summary"], q
             result = await work
             await _quiet(ws, seen)
-            assert result
-            assert len(_commands(seen)) == 1
+            assert result and "denied" in result[0], result
+            assert len(_commands(seen)) == 0
             _assert_no_confirmation(seen)
 
     run(go())

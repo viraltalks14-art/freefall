@@ -92,7 +92,9 @@ def test_text_that_moves_focus_without_a_named_target_is_blocked_without_prompt(
             event = await until(ws, "computer.safety.finished", outcome="block")
             assert event["outcome"] == "block"
             result = await asyncio.wait_for(work, 8)
-            assert result.status == "done"
+            # V10 blocks the line without a prompt and ends the run instead
+            # of retrying the same unsafe line.
+            assert result.status == "stopped"
             assert all(line not in str(item) for item in s.acted)
 
     asyncio.run(run())

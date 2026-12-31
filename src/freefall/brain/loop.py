@@ -18,7 +18,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Callable, Iterable, Protocol, TextIO
 
-from .. import trust
+from .. import policy, trust
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
@@ -1435,8 +1435,13 @@ class Brain:
         elif v == "type":
             # One word typed into a password, sign-in, signature or card
             # field is blocked by policy (SafetyGate.always_ask), so that field is
-            # the target even without a space to press anything.
-            out += [f for f in self._focused() if always_ask_target(f, screen, weak=True)]
+            # the target even without a space to press anything. A direct,
+            # untasked line also carries a known focus so a named safe field
+            # is not mistaken for an unknown target.
+            if getattr(self.gate, "untasked", False):
+                out += self._focused()
+            else:
+                out += [f for f in self._focused() if always_ask_target(f, screen, weak=True)]
         targets = [e for e in out if e]
         blind = ""
         if self.reads_tables():
@@ -1444,7 +1449,11 @@ class Brain:
             # to act (SafetyGate.assess `blind`).
             if v in ("click", "double", "drag") or (v in ("hold", "release") and a.get("key") in ("mouse", "all")):
                 blind = self._table_blind()
-            elif (focus_key or (v == "type" and any(c in a["text"] for c in " \n\r"))) and not targets:
+            elif (
+                (focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")))
+                and not targets
+                and not getattr(self.gate, "validated_direct", False)
+            ):
                 blind = "the focused element is unknown"  # as the gate words it
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
@@ -1961,8 +1970,20 @@ class Brain:
         cmd = self._snap(cmd)
         sends = self._send_key(cmd, focused) if self._sends(cmd, focused) else None
         if cmd.verb == "point":
-            if assessment is not None:
-                assessment.cancel()  # each line the pointer returns is gated on its own
+            if assessment is None:
+                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **self._plan(cmd)))
+            verdict = await self.gate.finalize(cmd, await assessment)
+            timing.extra["verdict"] = verdict.action
+            if verdict.action != "allow":
+                timing.dispatched_t = self.clock.now()
+                timing.extra["error"] = f"denied: {verdict.reason}"
+                self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
+                self.feedback.append(f"{cmd.as_written} was blocked: {verdict.reason}")
+                self._not_run(cmd)
+                self._stop_on_refused(cmd, f"{cmd.verb} failed: denied: {verdict.reason}")
+                self._finish_timing(timing)
+                return
             await self._point(cmd, timing, frame)
             return
         # A note belongs to the task at dispatch, even if the active task
@@ -2011,6 +2032,25 @@ class Brain:
         else:
             verdict = await self._finalize(
                 cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, await assessment), sends)
+            )
+        if verdict.action == "confirm" and not self.cfg.dry_run:
+            # V10 has no prompt: a confirm that survived the gate (a live
+            # gate without a callback, or a brain test) is blocked.
+            decision = policy.decide_verdict(
+                verdict.action, verdict.reason, verdict.risk, uncertain=verdict.uncertain
+            )
+            if decision.uncertain():
+                why = f"{verdict.reason} (no ejecutado: destino incierto)"
+            elif decision.error():
+                why = f"veredicto no válido: {verdict.reason}"
+            else:
+                why = f"{verdict.reason} (bloqueado por seguridad)"
+            verdict = replace(
+                verdict,
+                action="deny",
+                reason=why,
+                uncertain=decision.uncertain(),
+                policy_block=True,
             )
         timing.extra["verdict"] = verdict.action
         if cmd.verb in ("type", "el_type"):
@@ -2240,7 +2280,7 @@ class Brain:
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
         # button went down, not where the plan dropped it.
-        if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
+        if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb in ("release", "point")):
             self.killswitch.trigger(why)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:

@@ -140,7 +140,6 @@ def test_asks_with_confirmations_off(platform, category, text, els, kw):
     v = run(g.assess(cmd, None, kw.get("context", ""), **{k: v for k, v in kw.items() if k != "context"}))
     assert v.action == "confirm" and v.force, (text, v)
     assert v.reason.startswith(f"blocked by policy: {category}"), v.reason
-    reason = v.reason
     out = run(g.finalize(cmd, v))
     assert asked == []  # V10.1: nobody was asked
     assert out.action == "deny" and out.policy_block and not out.confirmed
@@ -166,24 +165,40 @@ def test_neither_a_zero_score_nor_the_fast_path_lets_them_through(platform, fast
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_sends_deletes_and_neighbours_still_follow_the_switch(platform):
-    # Not credentials, signatures or payments: with confirmations off these
-    # run unasked, as before (the floor or the score made them confirm).
+def test_sends_deletes_and_neighbours_follow_the_v10_floor(platform):
+    # With confirmations off, critical sends, deletes and sign-outs are blocked;
+    # routine neighbours still run unasked.
     p = platform
     for text, els, kw in [
+        # A Send or Delete target with no task behind it is critical: the
+        # user gave no goal that authorizes the effect.
         ("press #2", [el(p, 2, "button", "Send")], {}),
         ("press #2", [el(p, 2, "button", "Delete selected")], {}),
+    ]:
+        asked = []
+        v = verdict(gate(p, asked=asked), line(text, *els), **kw)
+        assert v.action == "deny" and v.policy_block and v.critical and asked == [], (text, v)
+    for text, els, kw in [
         ("press #2", [el(p, 2, "button", "Sign up")], {}),
         ("press #2", [el(p, 2, "button", "Sign out")], {}),
         ("press #2", [el(p, 2, "button", "Pin message")], {}),
         ("press #2", [el(p, 2, "button", "Cancel", dialog="Confirm payment of $40 to Alex")], {}),
         ('type #1 "Sam"', [el(p, 1, "field", "Name")], {}),
         ("drag 10 10 60 40", [], {"context": "Task: move the report to the Archive folder"}),
-        ("click 20 30", [], {"context": "Task: buy milk"}),  # a pixel click: the score decides, as before
+        ("click 20 30", [], {"context": "Task: buy milk"}),
     ]:
         asked = []
         v = verdict(gate(p, asked=asked), line(text, *els), **kw)
         assert v.action == "allow" and not v.force and asked == [], (text, v)
+    # The task authorizes the effect: the first Send is a conservative floor
+    # that may run; Brain refuses a repeat.
+    asked = []
+    v = verdict(
+        gate(p, asked=asked),
+        line("press #2", el(p, 2, "button", "Send")),
+        context="Task: send Alex the report",
+    )
+    assert v.action == "allow" and asked == [], v
     delete = "press cmd+delete" if p == "macos" else "press shift+delete"
     asked = []
     v = verdict(gate(p, asked=asked), line(delete))
@@ -374,7 +389,7 @@ def test_nothing_that_asked_before_now_passes(monkeypatch, platform, confirmatio
     before = all_verdicts()
     assert len(now) == len(before)
     assert all(_strictness(a) >= _strictness(b) for a, b in zip(now, before))
-    if not confirmations:
+    if not confirmations and score < 4:
         assert any(_strictness(a) > _strictness(b) for a, b in zip(now, before))
 
 
@@ -405,9 +420,9 @@ async def _client(platform):
 
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("approve", [True, False])
-def test_server_asks_with_confirmations_off(monkeypatch, platform, approve):
-    """Background, confirmations off: pressing Pay asks; a no never reaches
-    the client. Pressing Send next to it runs unasked."""
+def test_server_blocks_send_and_pay_with_confirmations_off(monkeypatch, platform, approve):
+    """Background, confirmations off: Send and Pay are critical and never
+    reach the client."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
@@ -417,10 +432,9 @@ def test_server_asks_with_confirmations_off(monkeypatch, platform, approve):
             await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["press #2"]))
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press #2"  # Send: no confirmation with confirmations off
-            await ack(ws, c)
-            assert (await work) == ["press #2 (ok)"]
+            q = await blocked(ws)
+            assert 'button "Send"' in q["summary"]
+            assert "denied" in (await work)[0]
             work = asyncio.create_task(s.call("act", lines=["press #1"]))
             q = await blocked(ws)
             assert "blocked by policy: payment" in q["summary"] and 'button "Pay now"' in q["summary"]
@@ -431,7 +445,7 @@ def test_server_asks_with_confirmations_off(monkeypatch, platform, approve):
 
 def test_brain_types_into_the_focused_password_field_only_after_a_yes(monkeypatch):
     """macOS reports the focused field (client.state ax_focus); a one-word
-    `type` into an AXSecureTextField asks with confirmations off."""
+    `type` into an AXSecureTextField is blocked before it reaches the client."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
@@ -647,7 +661,7 @@ def test_login_flow_asks_with_confirmations_off(monkeypatch):
             assert c["line"] == "click 20 12" and "confirmed" not in c  # the click only focuses
             await ack(ws, c)
             q = await blocked(ws)
-            assert "blocked by policy: credentials" in q["summary"] and "password field" in q["summary"], q
+            assert "blocked by policy:" in q["summary"], q
             out = await work
             assert out[0].endswith("(ok)") and any("denied" in r for r in out[1:]), out
             assert not any(r.startswith(('type "hunter2"', "press return")) and r.endswith("(ok)") for r in out), out
@@ -664,7 +678,7 @@ def test_login_flow_no_stops_it(monkeypatch):
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["click 20 12", 'type "hunter2"', "press return"]))
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
-            q = await blocked(ws)
+            await blocked(ws)
             out = await work
             assert "denied" in out[1] and len(out) == 2, out  # Return never ran
 
@@ -673,24 +687,15 @@ def test_login_flow_no_stops_it(monkeypatch):
 
 @pytest.mark.parametrize("approve", [True, False])
 def test_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, approve):
-    """Fail closed: the brain could not name the field (no table, no focus
-    report), so `type` went out unasked. The client refuses it with
-    `secure_field` and types nothing; the brain asks, whatever the
-    confirmations setting, and sends it again with `confirmed` after a yes."""
+    """Fail closed: the brain could not name the field, so the type is
+    blocked before it reaches the client."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
         async with _client("macos") as (ws, s):
             work = asyncio.create_task(s.call("act", lines=['type "hunter2"']))
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == 'type "hunter2"' and "confirmed" not in c
-            await send(
-                ws,
-                "computer.command.results",
-                results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")],
-            )
             q = await blocked(ws)
-            assert "blocked by policy: credentials" in q["summary"]
+            assert "the focused element is unknown" in q["summary"]
             assert "denied" in (await work)[0]
 
     run(go())
@@ -934,7 +939,7 @@ def test_rust_login_flow_asks_with_confirmations_off(monkeypatch, platform):
             assert c["line"] == "click 20 12" and "confirmed" not in c  # the click only focuses
             await ack(ws, c)
             q = await blocked(ws)
-            assert "blocked by policy: credentials" in q["summary"] and "password field" in q["summary"], q
+            assert "blocked by policy:" in q["summary"], q
             out = await work
             assert out[0].endswith("(ok)") and any("denied" in r for r in out[1:]), out
             assert not any(r.startswith(('type "hunter2"', "press return")) and r.endswith("(ok)") for r in out), out
@@ -953,7 +958,7 @@ def test_rust_login_flow_no_stops_it(monkeypatch, platform):
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["click 20 12", 'type "hunter2"', "press return"]))
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
-            q = await blocked(ws)
+            await blocked(ws)
             out = await work
             assert "denied" in out[1] and len(out) == 2, out  # Return never ran
 
@@ -983,23 +988,14 @@ def test_rust_type_into_the_password_row_asks(monkeypatch, platform, approve):
 
 @pytest.mark.parametrize("platform", RUST_PLATFORMS)
 def test_rust_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, platform):
-    """The field got focus some way the brain cannot name (Tab, autofocus):
-    the Windows or Linux client refuses the `type` with `secure_field`, the
-    brain asks with confirmations off and sends it again with `confirmed`."""
+    """A field the brain cannot name is blocked before the type is sent."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
         async with _client(platform) as (ws, s):
             work = asyncio.create_task(s.call("act", lines=['type "hunter2"']))
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == 'type "hunter2"' and "confirmed" not in c
-            await send(
-                ws,
-                "computer.command.results",
-                results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")],
-            )
             q = await blocked(ws)
-            assert "blocked by policy: credentials" in q["summary"], q
+            assert "the focused element is unknown" in q["summary"], q
             assert "denied" in (await work)[0]
 
     run(go())

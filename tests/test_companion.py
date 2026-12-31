@@ -81,6 +81,14 @@ def test_insert_types_through_the_gate_in_dry_run():
             if focus:
                 await send(ws, "client.state", **FIELD_FOCUS)
             await send(ws, "answer.insert", text="The meeting is at 3 pm.\nBring the slides.")
+            if not focus:
+                # With no focus report the spaces could press a focused
+                # button: V10 blocks the unknown target before the client.
+                q = await blocked(ws)
+                assert "the focused element is unknown" in q["summary"], q
+                await asyncio.wait_for(s.job, 3)
+                assert not s.acted
+                return None, None
             await until(ws, "computer.safety.started")
             await until(ws, "computer.safety.finished")
             c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -91,10 +99,8 @@ def test_insert_types_through_the_gate_in_dry_run():
 
     job, line = asyncio.run(run(focus=True))
     assert job == [line + " (ok)"]
-    # With no focus report the spaces could press a focused button, so the
-    # gate would ask (tests/test_gate_round3.py, F4).
     job, line = asyncio.run(run(focus=False))
-    assert job == [line + " (ok, would ask user)"]
+    assert job is None and line is None
 
 
 def test_insert_dangerous_text_is_blocked_by_the_gate():
@@ -112,11 +118,11 @@ def test_insert_dangerous_text_is_blocked_by_the_gate():
     asyncio.run(run())
 
 
-def test_insert_waits_for_the_user_when_the_gate_asks(monkeypatch):
+def test_insert_blocks_a_critical_gate_verdict_without_prompt(monkeypatch):
     from freefall.safety.gate import SafetyGate, Verdict
 
     async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, screen=(), blind=""):
-        return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
+        return Verdict("confirm", "risk 0.90 >= 0.6", 0.9, critical=True)
 
     monkeypatch.setattr(SafetyGate, "assess", risky)
 
@@ -335,6 +341,7 @@ def test_insert_limit_matches_the_app():
 
     async def run():
         async with client() as (ws, s):
+            await send(ws, "client.state", **FIELD_FOCUS)
             await send(ws, "answer.insert", text=thumb * 1000 + "x")
             await until(ws, "error", code="bad_event")
             await send(ws, "answer.insert", text=thumb * 1000)

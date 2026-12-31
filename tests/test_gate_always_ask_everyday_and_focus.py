@@ -392,7 +392,7 @@ def test_reader_session_with_no_table_for_the_frame_asks(monkeypatch):
     run(go())
 
 
-def test_reader_session_with_a_fresh_table_clicks_unasked(monkeypatch):
+def test_reader_session_with_a_fresh_table_blocks_an_unnamed_send(monkeypatch):
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
@@ -401,10 +401,10 @@ def test_reader_session_with_a_fresh_table_clicks_unasked(monkeypatch):
             await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["click 20 12", "click 100 80"]))
-            for _ in range(2):
-                c = (await until(ws, "computer.commands"))["cmds"][0]
-                await ack(ws, c)
-            assert all(r.endswith("(ok)") for r in await work)
+            q = await blocked(ws)
+            assert q["summary"].startswith("click 20 12"), q
+            assert "denied" in (await work)[0]
+            assert not s.acted
 
     run(go())
 
@@ -451,23 +451,19 @@ def test_login_with_tab_in_one_typed_line_asks(monkeypatch):
 
 
 @pytest.mark.parametrize("key", ["return", "space"])
-def test_return_after_a_refused_password_field_asks(monkeypatch, key):
-    """The client refused `type "hunter2"` into a
-    password field the brain could not name, the user said yes, and the
-    Return after it went out unasked. Now it asks too."""
+def test_return_after_a_blocked_password_type_never_runs(monkeypatch, key):
+    """V10 blocks the unnameable field at once, so the Return after it cannot
+    run either."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
         async with _client("macos") as (ws, s):
             work = asyncio.create_task(s.call("act", lines=['type "hunter2"', f"press {key}"]))
-            c = (await until(ws, "computer.commands"))["cmds"][0]
-            await send(
-                ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")]
-            )
             q = await blocked(ws)
-            assert "blocked by policy: credentials" in q["summary"], q
+            assert "the focused element is unknown" in q["summary"], q
             out = await work
             assert "denied" in out[0], out
+            assert not s.acted
 
     run(go())
 

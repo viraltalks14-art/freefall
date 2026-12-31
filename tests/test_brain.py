@@ -491,8 +491,10 @@ def test_press_return_with_no_screen_change_gives_actionable_feedback():
     brain.gate.confirmations = False
     result = asyncio.run(brain.run("submit the search form"))
     assert result.status == "done" and len(provider.calls) == 2
-    assert "No visible screen change after press return" in provider.calls[1]["messages"][1].content
-    assert "Submit button" in provider.calls[1]["messages"][1].content
+    # V10 blocks a Return into an unknown focus without a prompt; the model
+    # sees why and can choose a named target instead.
+    assert "press return was not run" in provider.calls[1]["messages"][1].content
+    assert "focused element is unknown" in provider.calls[1]["messages"][1].content
 
 
 def test_no_change_feedback_sends_no_extra_frames():

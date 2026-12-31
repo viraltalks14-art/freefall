@@ -49,7 +49,7 @@ def test_a_confirmation_with_no_yes_is_a_denial(answer, monkeypatch):
         return answer
 
     gate = SafetyGate(FakeDecider({"risk": 0}), live=True, confirm=confirm, platform="macos")
-    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
+    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9, critical=True)))
     assert v.action == "deny"
 
 
@@ -60,7 +60,7 @@ def test_a_confirmation_that_times_out_is_a_denial(monkeypatch):
         raise TimeoutError
 
     gate = SafetyGate(FakeDecider({"risk": 0}), live=True, confirm=confirm, platform="macos")
-    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
+    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9, critical=True)))
     assert v.action == "deny" and v.policy_block
     assert "bloqueado por seguridad" in v.reason
 
@@ -99,7 +99,7 @@ def test_an_unanswered_or_odd_wire_confirmation_is_no(reply):
     gate.line = SimpleNamespace(text="", overflow=False)
     gate.confirmations = True
     gate.platform = "macos"
-    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
+    v = run(gate.finalize(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9, critical=True)))
     assert v.action == "deny" and v.policy_block
     assert gate.s.requests == []
     assert any(k == "say" and "Bloqueado" in d.get("text", "") for k, d in gate.s.events)

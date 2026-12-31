@@ -329,7 +329,8 @@ def test_the_loop_logs_a_confirmation_and_its_answer(tmp_path):
     gate = SafetyGate(decider, live=True, confirm=no, platform="macos")
 
     async def always_confirm(cmd, frame, context, **kw):
-        return Verdict("confirm", "test asks")
+        # A send is critical: V10 blocks it without asking.
+        return Verdict("confirm", "test asks", critical=True)
 
     gate.assess = always_confirm
     tel = Telemetry(tmp_path / "runs", clock, session_id="c")

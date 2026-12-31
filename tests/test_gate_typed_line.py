@@ -47,7 +47,7 @@ def run(lines, platform="macos", **kw):
         (['type "su"', 'type "x"', "press delete", 'type "do ls"', "press return"], "deny"),
         # The Return typed at the end of the last piece.
         (['type "su"', 'type "do ls\\n"'], "deny"),
-        (['type "freefall serve"', "hold return"], "confirm"),
+        (['type "freefall serve"', "hold return"], "deny"),
         # A backslash before Return continues the command on the next line.
         (['type "freefall run \\\\"', "press return", 'type "--yes-live"', "press return"], "deny"),
     ],
@@ -87,8 +87,9 @@ def test_deny_holds_with_confirmations_off_and_confirm_turns_into_allow(monkeypa
     _, out = run(['type "freefall run "', 'type "--yes-live"', "press return"], confirmations=False)
     assert out[-1][0] == "deny", out
     _, out = run(['type "freefall run "', 'type "--live"', "press return"], confirmations=False)
-    # Launching another agent stays a critical confirm even with confirmations off.
-    assert out[-1][0] == "confirm" and "starts another Freefall agent" in out[-1][1], out
+    # V10 blocks the first piece itself: a bare `freefall run` may start an
+    # agent with its checks off, so the rest of the typed line never matters.
+    assert out[0][0] == "deny" and "starts another Freefall agent" in out[0][1], out
 
 
 def test_it_only_escalates(monkeypatch):

@@ -1824,7 +1824,11 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines, untasked=False)
+                b.gate.validated_direct = True
+                try:
+                    await b.raw(lines, untasked=False)
+                finally:
+                    b.gate.validated_direct = False
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 ran = not failed and len(b.timings) >= len(lines)
                 # A scroll the client accepted can still move nothing (the
@@ -2079,9 +2083,15 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                return await self.raw_direct(lines)
             finally:
                 await self.label("Listening")
+
+    async def raw_direct(self, lines):
+        """Run caller-written lines through the gate with no task behind them:
+        a type or key line at an unnamed focus is blocked, and a pixel line is
+        checked against the table."""
+        return await self.brain().raw(lines, untasked=True)
 
     async def insert_answer(self, text):
         """Type an answer Freefall gave into the focused field: one `type`
@@ -2108,8 +2118,9 @@ class Session:
             result = []
             try:
                 await self.fresh()
-                result = await self.brain().raw(["type " + quote(text)])
-                return result
+                # Insert has no task text: a type line at an unnamed focus is
+                # blocked; a focus report or a named field lets it through.
+                return await self.brain().raw(["type " + quote(text)], untasked=True)
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.
                 await self.emit("error", code=acting_code(exc), message=str(exc))
@@ -2284,7 +2295,7 @@ class Session:
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.raw_direct(args["lines"])
 
                 self.job = asyncio.create_task(act())
                 try:

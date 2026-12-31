@@ -49,7 +49,7 @@ def test_quit_and_close_confirm_at_risk_zero_without_asking_the_decider(monkeypa
     # with confirmations off these still ask.
     off = SafetyGate(FakeDecider({"risk": 0}), platform=platform, confirmations=False)
     v = asyncio.run(off.check(parse_line(f"press {combo}")))
-    assert v.action == "confirm" and v.reason.startswith("quits or closes:"), (combo, v)
+    assert v.action == "deny" and v.reason.startswith("quits or closes:"), (combo, v)
 
 
 @pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
@@ -174,4 +174,4 @@ def test_a_reported_ctrl_send_does_not_ask_with_confirmations_off(monkeypatch, p
     # Only quit and close override the switch; a send shortcut follows it.
     as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(["ctrl"], ["press enter"], confirmations=False, platform=platform)
-    assert verdicts[0].action == "allow" and verdicts[0].reason.startswith("sends:") and asked == []
+    assert verdicts[0].action == "deny" and verdicts[0].reason.startswith("sends:") and asked == []

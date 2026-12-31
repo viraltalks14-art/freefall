@@ -175,8 +175,8 @@ async def serve_asking(ws, work, refuse, asks):
 
 @pytest.mark.parametrize("confirmations", [False, True])
 def test_a_refused_text_with_a_return_is_never_resent_unasked(confirmations):
-    """V10.1: a line that may already have sent text is never retried after a
-    refusal; there is no confirm.request route."""
+    """V10.1: a line that may already have sent text is blocked, not retried
+    after a confirmation; there is no confirm.request route."""
 
     async def run():
         async with client("background", target_app="FixtureApp", platform="windows") as (ws, s):
@@ -187,7 +187,7 @@ def test_a_refused_text_with_a_return_is_never_resent_unasked(confirmations):
             asks = []
             got = await serve_asking(ws, work, lambda line, i: "off_target_window" if i == 0 else None, asks)
             assert (await asyncio.wait_for(work, 5)).status == "stopped"
-            assert got == ['type "a\\nb"']  # one attempt, no resend
+            assert got == []
             assert not any("confirm.request" in text for _, text in asks), asks
 
     asyncio.run(run())

@@ -444,7 +444,7 @@ def test_split_lock_and_force_quit_chords_are_refused(held, line):
 def test_split_lock_chord_never_reaches_the_client_and_the_next_turn_runs(monkeypatch, mode):
     as_brain_host(monkeypatch, "macos")
     brain, provider, backend, _ = make(
-        ['hold control\nhold cmd\npress q\ndone "locked"\n', 'press space\ndone "ok"\n'],
+        ['hold control\nhold cmd\npress q\ndone "locked"\n', 'press a\ndone "ok"\n'],
         platform="macos",
         app_client=True,
         app_response_timeout_s=0.05,
@@ -457,8 +457,8 @@ def test_split_lock_chord_never_reaches_the_client_and_the_next_turn_runs(monkey
     ups = [e.key for e in backend.posted if e.kind == "key_up"]
     assert "q" not in downs
     assert {"control", "cmd"} <= set(ups)
-    # The released modifiers are not counted as held: space alone runs.
-    assert downs[-1] == "space"
+    # The released modifiers are not counted as held: a plain key runs.
+    assert downs[-1] == "a"
     assert brain.gate.held == set()
     assert result.turns == 2
     assert "press q refused" in provider.calls[1]["messages"][1].content

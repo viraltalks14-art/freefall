@@ -273,7 +273,7 @@ def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
 def test_demo_script_is_valid_and_harmless():
     parsed = parse_all(DEMO_SCRIPT, width=1280, height=800)
     assert all(isinstance(p, Command) for p in parsed), parsed
-    assert [p.verb for p in parsed] == ["say", "move", "click", "type", "done"]
+    assert [p.verb for p in parsed] == ["say", "move", "click", "done"]
     assert get_provider("fake:demo", Config()).scripts == [DEMO_SCRIPT]
 
 
@@ -319,7 +319,6 @@ def test_demo_runs_end_to_end_in_dry_run():
 
     lines, said = asyncio.run(run())
     assert any(line.startswith("click") for line in lines)
-    assert any(line.startswith("type") for line in lines)
 
 
 @asynccontextmanager

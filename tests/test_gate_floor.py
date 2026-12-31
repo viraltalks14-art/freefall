@@ -125,11 +125,11 @@ def files_table():
 
 def test_gate_floor_reason_names_the_target():
     v = asyncio.run(
-        SafetyGate(FakeDecider({"risk": score(0.357)}), platform="macos").check(
+        SafetyGate(FakeDecider({"risk": score(0.357)}), platform="macos", confirmations=True).check(
             parse_line("press #15", elements=files_table())
         )
     )
-    assert v.action == "confirm" and v.reason == 'target is button "Delete selected"'
+    assert v.action == "deny" and v.reason.startswith('target is button "Delete selected"')
 
 
 def test_a_pixel_click_on_the_delete_button_asks_too():

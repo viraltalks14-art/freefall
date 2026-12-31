@@ -186,7 +186,7 @@ def test_gate_sees_what_an_element_is():
     async def run():
         # Offline heuristic: the element's name is in the risk question, so
         # pressing "Send" by id needs confirmation like any send.
-        assert (await verdict("press #3")).action == "confirm"
+        assert (await verdict("press #3")).action == "deny"
         assert (await verdict("press #2")).action == "allow"
         assert (await verdict('type #1 "sudo rm -rf /"')).action == "deny"
         assert (await verdict("focus #1")).action == "allow"
@@ -194,7 +194,7 @@ def test_gate_sees_what_an_element_is():
         await g.check(parse_line("hold shift"), None, "")
         for line in ("focus #1", "press #2", 'type #1 "x"'):
             assert (await verdict(line, g)).action == "allow"  # held input alone no longer asks
-        assert (await verdict("press #3", g)).action == "confirm"  # a send still does
+        assert (await verdict("press #3", g)).action == "deny"  # a send still does
         # With an element the offline check knows the target: pressing Search
         # in a send task runs, pressing Send asks.
         send_task = "Task: send the email to Bob"

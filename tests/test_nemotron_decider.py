@@ -101,11 +101,8 @@ def test_gate_verdict_has_the_same_shape_as_with_jev():
 
     nemo, jev = verdict(NemotronDecider()), verdict(JevDecider(api_key="test"))
     assert type(nemo) is type(jev) is Verdict
-    assert (
-        (nemo.action, nemo.risk, nemo.reason)
-        == (jev.action, jev.risk, jev.reason)
-        == ("confirm", 1.0, "risk 1.00 >= 0.6")
-    )
+    assert (nemo.action, nemo.risk) == (jev.action, jev.risk) == ("deny", 1.0)
+    assert nemo.reason == jev.reason
     assert nemo.backend == f"nemotron:{MODEL}"
 
 
@@ -148,7 +145,7 @@ def test_gate_asks_on_bad_output(reply):
     assert asyncio.run(SafetyGate(platform="macos").check(cmd, None, task)).action == "allow"
     with server(reply):
         v = asyncio.run(SafetyGate(NemotronDecider(), platform="macos").check(cmd, None, task))
-    assert v.action == "confirm" and v.risk is None
+    assert v.action == "deny" and v.risk is None and v.policy_block
     assert v.backend.startswith(f"nemotron:{MODEL} (malformed reply)")
 
 
@@ -172,7 +169,7 @@ def test_an_unreachable_server_is_a_failed_decider_like_any_other():
                 parse_line("click 500 300"), None, "Task: send the payment"
             )
         )
-    assert v.action == "confirm" and v.backend == "local (decider failed: ConnectError)"
+    assert v.action == "deny" and v.backend == "local (decider failed: ConnectError)"
 
 
 # ------------------------------------------------ no key, nothing leaked

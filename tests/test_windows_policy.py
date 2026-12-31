@@ -28,7 +28,7 @@ def windows_platform(monkeypatch):
 def test_permanent_delete_confirms_before_the_decider(combo):
     cmd = parse_line(f"press {combo}")
     decider = FakeDecider({"risk": 0})
-    assert asyncio.run(gate.SafetyGate(decider).check(cmd)).action == "confirm"
+    assert asyncio.run(gate.SafetyGate(decider).check(cmd)).action == "deny"
     assert asyncio.run(gate.SafetyGate(mode="off", live=True).check(cmd)).action == "deny"
     # Permanent delete is critical: V10 blocks it non-modally, even with
     # confirmations off.

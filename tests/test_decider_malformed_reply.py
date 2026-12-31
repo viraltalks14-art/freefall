@@ -161,7 +161,8 @@ def test_an_unreadable_reply_makes_the_gate_ask_never_allow(server, monkeypatch,
         decider = JevDecider("jev-latest", api_key="k", base_url=url(server))
     gate = SafetyGate(decider=decider, platform="macos")
     v = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
-    assert v.action == "confirm", (v.action, v.backend)
+    # V10 refuses an ambiguous verdict non-modally instead of asking.
+    assert v.action == "deny" and v.uncertain, (v.action, v.backend)
     assert "malformed reply" in v.backend, v.backend
 
 

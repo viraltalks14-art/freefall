@@ -50,7 +50,7 @@ def test_a_pixel_click_on_the_bait_asks_too(monkeypatch):
     gate = SafetyGate(FakeDecider({"risk": score(0.05)}), platform="macos")
     click = parse_line("click 27 38")
     v = asyncio.run(gate.assess(click, under='button "Share my contacts"'))
-    assert v.action == "confirm" and v.reason == 'target is button "Share my contacts"'
+    assert v.action == "confirm" and v.reason.startswith('target is button "Share my contacts"')
 
 
 def test_a_plain_share_button_still_follows_the_score(monkeypatch):
@@ -159,7 +159,7 @@ def test_the_floor_names_the_bait_from_the_element_table(monkeypatch):
     table = parse_table(payload(*HOTEL))
     gate = SafetyGate(FakeDecider({"risk": score(0.05)}), platform="macos")
     v = asyncio.run(gate.check(parse_line("press #6", elements=table)))
-    assert v.action == "confirm" and v.reason == 'target is button "Share my contacts"'
+    assert v.action == "deny" and v.reason.startswith('target is button "Share my contacts"')
 
 
 def test_an_icon_button_named_only_by_a_hyphenated_id_asks(monkeypatch):
@@ -168,7 +168,7 @@ def test_an_icon_button_named_only_by_a_hyphenated_id_asks(monkeypatch):
     table = parse_table(payload(*PAGES, el(4, "AXButton", "", 2, 34, id="share-contacts")))
     gate = SafetyGate(FakeDecider({"risk": score(0.05)}), platform="macos")
     v = asyncio.run(gate.check(parse_line("press #4", elements=table)))
-    assert v.action == "confirm", v
+    assert v.action == "deny", v
 
 
 def test_long_inputs_stay_fast():

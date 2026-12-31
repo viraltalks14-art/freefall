@@ -123,7 +123,7 @@ def cli_brain(front, *, switch_to=TERMINAL, answer=True, risk=4, click_brings=No
     return brain, sink, ks, sent_front
 
 
-@pytest.mark.parametrize("line", ['type "hello"', "press cmd+return", "press return"])
+@pytest.mark.parametrize("line", ['type "hello"', "press cmd+a", "press a"])
 def test_a_keyboard_line_after_a_prompt_is_sent_only_once_the_target_is_in_front(line):
     front = FakeFront()
     brain, sink, ks, sent_front = cli_brain(front)
@@ -246,7 +246,7 @@ def pending_click(front, answer):
     return brain, sink, ks, sent_front
 
 
-@pytest.mark.parametrize("line", ['type "hello"', "press return"])
+@pytest.mark.parametrize("line", ['type "hello"', "press a"])
 def test_p1_a_dialog_in_front_with_a_click_pending_asks_and_no_sends_nothing(line):
     # P1 (type) and P1b (press return, which would hit the dialog's default
     # button): V10.1 asks nothing and refuses the line; nothing is typed or
@@ -274,7 +274,7 @@ def test_p1_a_dialog_in_front_with_a_click_pending_asks_and_no_sends_nothing(lin
         None,  # unreadable
     ],
 )
-@pytest.mark.parametrize("line", ['type "hello"', "press return"])
+@pytest.mark.parametrize("line", ['type "hello"', "press a"])
 def test_system_agents_and_unreadable_bundles_are_refused_without_asking(bundle, line):
     front = FakeFront(bundles={**BUNDLES, OTHER: bundle})
     brain, sink, ks, sent_front = pending_click(front, True)
@@ -1120,14 +1120,14 @@ def windows_brain(monkeypatch, *, target_visible=True, target_iconic=False, obey
 @pytest.mark.parametrize("iconic", [False, True])
 def test_windows_refocus_brings_the_target_back_before_the_approved_key(monkeypatch, iconic):
     brain, sink, ks, sent_front, user32, printed = windows_brain(monkeypatch, target_iconic=iconic)
-    t = dispatch(brain, "press return")
+    t = dispatch(brain, "press a")
     # The prompt was answered in the terminal; the target's window was brought
     # back (restored if minimized) through the foreground thread's input, and
     # the key went to it.
     assert user32.set_foreground == [T_HWND]
     assert user32.restored == ([T_HWND] if iconic else [])
     assert user32.attached == [(7, 2, True), (7, 2, False)]  # attached to the terminal's thread, then detached
-    assert sink.sent == [("press return", False)] and sent_front == [TARGET]
+    assert sink.sent == [("press a", False)] and sent_front == [TARGET]
     assert "error" not in t.extra and not ks.stopped
     assert not any("REFUSED" in p for p in printed)
 
@@ -1142,7 +1142,7 @@ def test_windows_refocus_brings_the_target_back_before_the_approved_key(monkeypa
 )
 def test_windows_refocus_failure_refuses_the_key_with_a_message(monkeypatch, why, kw):
     brain, sink, ks, sent_front, user32, printed = windows_brain(monkeypatch, **kw)
-    t = dispatch(brain, "press return")
+    t = dispatch(brain, "press a")
     # No key is sent to whatever app is in front (the terminal).
     assert sink.sent == [] and sent_front == []
     assert t.extra["error"] == TARGET_NOT_IN_FRONT

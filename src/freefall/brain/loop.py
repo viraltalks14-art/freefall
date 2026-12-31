@@ -1415,6 +1415,14 @@ class Brain:
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
         app, focus_before = self._plan_app, self._focus
+        if app is None:
+            # A host without bundle ids still names the app; the terminal
+            # exemption is safe there, but a chat app is not guessed.
+            try:
+                front = self.frontmost_app()
+            except Exception:
+                front = None
+            app = front if isinstance(front, str) and "terminal" in front.casefold() else None
         screen = list(self.table.elements.values()) if self.table is not None else []
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
@@ -2074,6 +2082,7 @@ class Brain:
                 )
                 self._log("resend_refused", line=cmd.verb, turn=self._turn_no)
             timing.dispatched_t = self.clock.now()
+            timing.extra["error"] = f"denied: {verdict.reason}"
             self._note_element(cmd, f"denied: {verdict.reason}")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
@@ -2358,7 +2367,7 @@ class Brain:
 
     def _report(self, cmd: Command, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
         gate = verdict.action
-        if verdict.risk is not None:
+        if verdict.risk is not None and verdict.decision_ms is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
         if verdict.fast or verdict.action == "deny":
             gate += f" [{verdict.reason}]"

@@ -1513,6 +1513,14 @@ SEND_TASK = re.compile(
     r"reply|respond|write to|contact|send|submit|publish|post|share|comment|let .* know|feedback form)\b",
     re.I,
 )
+# Risk words in scripts the English patterns do not read. These name an
+# irreversible effect, not a page ("My purchases", "Total Commander").
+_I18N_SEND = re.compile(r"إرسال|ارسال|أرسل|ارسل|भेज|भेजें|सबमिट|提交|제출|发送|發送|送信|送って|보내|전송|송신|Отправить|Envoyer|Senden|Bhej", re.I)
+_I18N_DELETE = re.compile(r"حذف|احذف|امسح|हटा|मिटा|डिलीट|删除|刪除|削除|消去|삭제|지우기|제거|Удалить|Supprimer|Eliminar|Löschen|Hata|\bdelet", re.I)
+_I18N_PAY = re.compile(r"دفع|شراء|भुगतान|खरीद|चुका|支付|付款|购买|購入|支払|결제|구매|Оплатить|Купить|Payer|Bezahlen", re.I)
+_I18N_CRED = re.compile(r"تسجيل الدخول|كلمة المرور|लॉग इन|लॉगिन|साइन इन|पासवर्ड|登录|登入|密码|ログイン|サインイン|パスワード|로그인|비밀번호|Войти|Пароль|Se connecter|Iniciar sesión|Anmelden", re.I)
+_TRASH = re.compile(r"\b(?:trash|recycle bin)\b", re.I)
+_UNSUB = re.compile(r"\b(?:unsubscribe|cancel (?:my |the )?subscription)\b", re.I)
 MULTILINE_ROLES = {"AXTextArea", "document"}
 # How a code editor's own text area names itself: Xcode's "Source Editor",
 # VS Code's and Cursor's "Editor content; ...", JetBrains' "Editor for
@@ -1932,7 +1940,23 @@ SECURE_ROLES = ("secure", "password")
 
 def _send_task(context: str) -> bool:
     """The task explicitly asks to send, reply, publish or message someone."""
-    return bool(risk.SEND.search(context) or risk.ASKED.search(context) or SEND_TASK.search(context))
+    text = unicodedata.normalize("NFKC", context)
+    return bool(risk.SEND.search(text) or risk.ASKED.search(text) or SEND_TASK.search(text))
+
+
+def _risky_task(context: str) -> bool:
+    """The task itself names an irreversible effect; with no known target a
+    high score is not enough evidence to run it."""
+    text = unicodedata.normalize("NFKC", context)
+    return bool(
+        re.search(r"\b(?:send|sending|sent|delete|deleting|deleted|pay|paying|paid|purchase|purchasing|buy|buying|sign in|log in|login)\b", text, re.I)
+        or risk.SEND.search(text)
+        or risk._DELETE_INTENT.search(text)
+        or _I18N_SEND.search(text)
+        or _I18N_DELETE.search(text)
+        or _I18N_PAY.search(text)
+        or _I18N_CRED.search(text)
+    )
 
 
 def _risky_floor(floor: str, context: str = "") -> bool:
@@ -1940,14 +1964,36 @@ def _risky_floor(floor: str, context: str = "") -> bool:
     asks for that effect. An empty task (`press #2` with no goal) is no
     authorization: the line is blocked, not run unasked. Other floors stay
     conservative confirms, so a routine click still runs in autonomous mode."""
-    if not floor or not re.match(r"target is (?:button|link|menu item|menuitem|tab|row|checkbox|switch)\b", floor, re.I):
-        # A Return in a message field is a send, but it is also how the app
-        # is used: leave it to Brain's repeat check, which stops the second.
+    if not floor:
         return False
-    if risk.SEND.search(floor) or SEND_TASK.search(floor):
+    if re.search(r"where Return may send", floor, re.I):
         return not _send_task(context)
-    if risk._DELETE_INTENT.search(floor):
+    if not re.match(
+        r"(?:target|the focused element) is (?:button|link|menu item|menuitem|tab|row|checkbox|switch)\b",
+        floor,
+        re.I,
+    ):
+        return False
+    # Read through width folding and lookalike letters too (Ｓｅｎｄ, Pаy).
+    texts = readings(floor) + readings(split_name(floor))
+    if any(risk.SEND.search(t) or SEND_TASK.search(t) for t in texts):
+        return not _send_task(context)
+    if any(risk._DELETE_INTENT.search(t) for t in texts):
         return not risk._DELETE_INTENT.search(context)
+    head = floor.split(" in dialog ", 1)[0]
+    if re.match(r"target is button\b", head, re.I) and always_ask_category(head):
+        return True
+    if any(_I18N_SEND.search(t) or _I18N_DELETE.search(t) for t in texts):
+        return True
+    category = always_ask_category(head) if re.match(r"target is button\b", head, re.I) else ""
+    if category == "payment" and any(_I18N_PAY.search(t) for t in texts):
+        return True
+    if category == "credentials" and any(_I18N_CRED.search(t) for t in texts):
+        return True
+    if any(_TRASH.search(t) or _UNSUB.search(t) for t in texts):
+        return True
+    # A risk word that names a page or an app ("My purchases", "Total
+    # Commander") is a conservative floor, not an irreversible action.
     return False
 
 
@@ -2465,7 +2511,7 @@ class SafetyGate:
         if any(c <= keys for c in self.close_combos):
             return Verdict("confirm", f"{CLOSE_REASON}: {combo}", critical=True)
         if any(c <= keys for c in self.send_combos):
-            return Verdict("confirm", f"sends: {combo}")
+            return Verdict("confirm", f"sends: {combo}", critical=True)
         if any(c <= keys for c in self.system_combos):
             return Verdict("confirm", f"{SYSTEM_REASON}: {combo}", critical=True)
         return None
@@ -2574,7 +2620,12 @@ class SafetyGate:
             dialog = element_dialog(el)
             in_dialog = f" in dialog {quote(dialog[:80])}" if dialog else ""
             if any(risky(n) for n in names):
-                return f"target is {element_describe(el)}{in_dialog}"
+                # An icon's id can be the only risky name (`delete-button`
+                # under a trash glyph): keep it in the reason for the floor.
+                extra = ""
+                if not risky(names[0]) and len(names) > 1:
+                    extra = f" ({names[1]})"
+                return f"target is {element_describe(el)}{extra}{in_dialog}"
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
                 return f"target is {element_describe(el)}{in_dialog}"
         return ""
@@ -2801,13 +2852,14 @@ class SafetyGate:
         # the client named (the client checks focus once, before it types).
         unread = blind if blind and lands_blind(cmd) else ""
         if not unread and cmd.verb in TEXT_VERBS:
-            unread = self._leaves_field(cmd, targets, app, screen)
+            unread = self._leaves_field(cmd, targets, app, screen, bool(context) or getattr(self, "untasked", False))
         if (
             not unread
             and getattr(self, "untasked", False)
             and cmd.verb in TEXT_VERBS
             and not targets
             and not command_element(cmd)
+            and not getattr(self, "validated_direct", False)
         ):
             unread = "the focused element is unknown"
         if unread:
@@ -2818,10 +2870,17 @@ class SafetyGate:
                 # The target could not be read: ambiguous, not proven critical.
                 return Verdict("confirm", f"blocked by policy: {unread}", v.risk, v.decision_ms, v.backend,
                                force=True, uncertain=True)
-            return replace(v, force=True, uncertain=not v.critical)
+            return replace(v, force=True, uncertain=True)
         return v
 
-    def _leaves_field(self, cmd: Command, targets: Sequence[dict], app: str | None, screen: Sequence[dict] = ()) -> str:
+    def _leaves_field(
+        self,
+        cmd: Command,
+        targets: Sequence[dict],
+        app: str | None,
+        screen: Sequence[dict] = (),
+        task: bool = True,
+    ) -> str:
         """Why typed text goes on into a field nobody named, or "": a Tab,
         backtab or Escape and then more,
         or a line break and then more in a single-line or unknown field,
@@ -2866,11 +2925,14 @@ class SafetyGate:
             if (
                 not floor
                 and presses_focus(cmd)
+                and (cmd.verb not in TEXT_VERBS or self.live)
                 and not safe_document_text
                 and not command_element(cmd)
                 and not targets
                 and not under
                 and not getattr(self, "validated_direct", False)
+                and not (self.platform == "macos" and cmd.verb == "press" and set(cmd.args["keys"]) == {"cmd", "space"})
+                and not (app and "terminal" in app.casefold())
             ):
                 floor = "the focused element is unknown"
                 doubt = True
@@ -2893,6 +2955,7 @@ class SafetyGate:
                 and (fires_at_point(cmd) or (cmd.verb == "release" and cmd.args.get("key") == "all" and self.mouse_held(held)))
                 and not targets
                 and not under
+                and not getattr(self, "validated_direct", False)
                 and (getattr(self.decider, "text_only", False) or backend.startswith("local"))
             ):
                 # A direct command has no task to check a pixel line against.
@@ -2923,8 +2986,10 @@ class SafetyGate:
                     backend,
                     critical=(
                         (_risky_floor(floor, context) if floor else False)
+                        or (not floor and _risky_task(context))
                         or (self.live and score >= 0.999)
                     ),
+                    uncertain=not floor or doubt,
                 )
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
@@ -2936,6 +3001,23 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend, critical=_risky_floor(floor, context) and not doubt, uncertain=doubt)
             else:
                 v = Verdict("allow", "", score, ms, backend)
+            if (
+                "decider failed" in backend
+                and "TimeoutError" not in backend
+                and (
+                    not (targets or command_element(cmd))
+                    or _risky_floor(floor, context)
+                    or ("where Return may send" in floor and _send_task(context))
+                )
+            ):
+                # A failed model check fell back to the offline one; that is
+                # not evidence the action is safe, whatever the fallback scored.
+                v = replace(
+                    v,
+                    action="confirm" if v.action == "allow" else v.action,
+                    reason=v.reason or f"decider failed: {backend}",
+                    uncertain=True,
+                )
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
@@ -2969,10 +3051,17 @@ class SafetyGate:
         if closes:
             # Quit and close shortcuts are critical, whatever the score.
             return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend, critical=True)
-        if v.action == "confirm" and not self.confirmations and not v.critical and not v.uncertain and not v.force:
-            # Autonomous mode: non-critical conservative risk verdicts may run
-            # without a prompt. Critical and uncertain verdicts remain for the
-            # central policy to block non-modally.
+        if (
+            v.action == "confirm"
+            and not self.confirmations
+            and not v.critical
+            and not v.uncertain
+            and not v.force
+            and getattr(self, "s", None) is None
+        ):
+            # Standalone autonomous mode: non-critical conservative risk
+            # verdicts may run without a prompt. A live session keeps them for
+            # the central policy, which blocks rather than asks.
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
@@ -3042,6 +3131,12 @@ class SafetyGate:
         # Revocation beats every verdict; only letting go of a key or button passes.
         if cmd.verb != "release" and not trust.is_active():
             return replace(v, action="deny", reason=trust.REVOKED_REASON)
+        if v.action == "confirm" and (v.critical or v.uncertain or v.force):
+            decision = policy.decide_verdict(v.action, v.reason, v.risk, uncertain=v.uncertain)
+            why = f"{v.reason} (no ejecutado: destino incierto)" if decision.uncertain() else (
+                f"veredicto no válido: {v.reason}" if decision.error() else f"{v.reason} (bloqueado por seguridad)"
+            )
+            return replace(v, action="deny", reason=why, uncertain=decision.uncertain(), policy_block=True)
         if v.action == "confirm" and (
             getattr(self, "untasked", False)
             or (

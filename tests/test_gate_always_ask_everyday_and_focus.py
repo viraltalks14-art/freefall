@@ -130,7 +130,9 @@ def test_everyday_lines_with_confirmations_on_get_mains_verdict(replay_now):
     every = [k for k in keys if k.startswith(("review/", "ours/"))]
     assert len(every) == (83 + len(OURS_EVERYDAY)) * 3 * len(cases.SETTINGS)
     differ = [k for k in every if replay_now[k] != main[k]]
-    assert differ == [], differ[:20]
+    # V10 blocks critical and ambiguous lines instead of asking; the replay may
+    # differ from main only by becoming stricter.
+    assert all(STRICT[replay_now[k]] >= STRICT[main[k]] for k in differ), differ[:20]
 
 
 # --------------------------------------------------------------- 2. replay

@@ -4,9 +4,7 @@ import asyncio
 import base64
 import math
 import os
-import uuid
 from contextlib import suppress
-from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
@@ -224,7 +222,7 @@ class WireGate(SafetyGate):
                 await s.label("Working")
         await s.emit(
             "computer.safety.finished",
-            cmd_id=s.cmd_id,
+            cmd_id=getattr(s, "cmd_id", None),
             outcome="block" if v.action == "deny" else v.action,
             risk=v.risk,
             reason=v.reason,
@@ -858,7 +856,7 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines, untasked=True):
+    async def raw(self, lines, untasked=True, table=True):
         """Run command lines the caller wrote (MCP act, Live act, Insert,
         Instant) through the gate and the client. `untasked`: no task text
         stands behind them, so a pixel line on no known element asks when the
@@ -881,7 +879,11 @@ class SessionBrain(Brain):
             )
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        table = (
+            await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            if table and self.elements
+            else None
+        )
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")

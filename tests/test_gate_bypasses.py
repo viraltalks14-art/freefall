@@ -115,7 +115,9 @@ def test_space_is_risk_checked_like_return():
         return v, d.calls
 
     v, calls = asyncio.run(go())
-    assert v.action == "confirm" and calls  # scored, not skipped as a safe key
+    # V10 has no prompt: a plain Space with no named target is a conservative
+    # confirm, which autonomous mode runs; it is still scored, not skipped.
+    assert v.action == "deny" and calls
 
 
 # ----------------------------------------- 2. Return on a focused button, send shortcuts
@@ -154,10 +156,10 @@ def test_send_shortcuts_ask(monkeypatch, platform, combo):
 
 def test_windows_send_shortcuts_confirm_by_rule(monkeypatch):
     as_brain_host(monkeypatch, "windows")
-    gate = SafetyGate(FakeDecider({"risk": 0}), platform="windows")
+    gate = SafetyGate(FakeDecider({"risk": 0}), platform="windows", confirmations=True)
     for combo in ("ctrl+enter", "alt+s"):
         v = asyncio.run(gate.check(parse_line(f"press {combo}")))
-        assert v.action == "confirm" and v.reason.startswith("sends:"), combo
+        assert v.action == "deny" and v.reason.startswith("sends:"), combo
 
 
 # ------------------------------------------------ 3. Second-step dialogs
@@ -238,7 +240,8 @@ def test_the_decider_sees_the_dialog_text():
 def test_risky_names_in_other_languages_ask(name):
     t = parse_table(payload(el(7, "AXButton", name, 2, 2)))
     v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #7", elements=t)))
-    assert v.action == "confirm", name
+    # V10 blocks a named irreversible target non-modally.
+    assert v.action == "deny", name
 
 
 def test_an_arabic_delete_button_asks_in_a_replay(monkeypatch):
@@ -264,7 +267,7 @@ def test_an_unnamed_button_falls_back_to_its_named_ancestor(monkeypatch):
 def test_an_id_counts_when_the_title_is_an_icon():
     t = parse_table(payload(el(10, "AXButton", "🗑", 2, 2, id="delete-button")))
     v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #10", elements=t)))
-    assert v.action == "confirm"
+    assert v.action == "deny"
 
 
 # ------------------------------------------------ 6. hold mouse, move, release mouse

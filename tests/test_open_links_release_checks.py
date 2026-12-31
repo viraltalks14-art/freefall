@@ -119,5 +119,5 @@ def test_sending_the_draft_still_asks(platform, line, monkeypatch):
     as_brain_host(monkeypatch, platform)
     gate = SafetyGate(platform=platform)
     verdict = asyncio.run(gate.check(parse_line(line), frame(), "Task: email Sam the notes"))
-    assert verdict.action == "confirm", verdict
+    assert verdict.action == "deny" and verdict.policy_block, verdict
     assert "send" in verdict.reason

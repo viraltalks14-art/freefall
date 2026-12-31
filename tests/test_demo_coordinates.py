@@ -37,7 +37,7 @@ def test_demo_fits_latest_frame(monkeypatch, display, target):
     script = reply(provider, normal, Frame(b"", w, h, 1))
     commands = parse_all(script, width=w, height=h)
     assert all(isinstance(cmd, Command) for cmd in commands), commands
-    assert [cmd.verb for cmd in commands] == ["say", "move", "click", "type", "done"]
+    assert [cmd.verb for cmd in commands] == ["say", "move", "click", "done"]
     for cmd in commands[1:3]:
         assert (cmd.args["x"], cmd.args["y"]) == target
     assert reply(provider, normal) == DEMO_SCRIPT

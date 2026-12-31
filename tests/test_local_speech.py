@@ -200,16 +200,32 @@ INSTALLER_SHELL = re.compile(r"^\s*(\S*/)?(pip3?|uv|python3?\s+-m\s+(pip|ensurep
 
 
 def installer_uses(source: str) -> list[str]:
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     found = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
             found += [f"import {n}" for n in names if n.split(".")[0] in {"pip", "ensurepip"}]
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value in INSTALLER_ARG or INSTALLER_SHELL.match(node.value):
+            if INSTALLER_SHELL.match(node.value) and len(node.value.split()) > 1:
+                found.append(repr(node.value))
+            elif node.value in INSTALLER_ARG and _as_command_arg(node, parents):
                 found.append(repr(node.value))
     return found
 
+
+def _as_command_arg(node, parents) -> bool:
+    """A bare name like ``"pip"`` is a command only in an argv list passed to
+    a call next to ``install``; as a dict key or a set member it names a tool."""
+    parent = parents.get(node)
+    if isinstance(parent, ast.Call):
+        return any(isinstance(a, ast.Constant) and a.value == "install" for a in parent.args)
+    if isinstance(parent, (ast.List, ast.Tuple)):
+        if not any(isinstance(e, ast.Constant) and e.value == "install" for e in parent.elts):
+            return False
+        return isinstance(parents.get(parent), ast.Call)
+    return False
 
 def test_the_guard_catches_an_installer_in_code_and_skips_hints():
     assert installer_uses('subprocess.run([sys.executable, "-m", "pip", "install", "x"])') == ["'pip'"]

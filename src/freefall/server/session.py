@@ -326,7 +326,7 @@ def failure_message(result) -> str:
         text = f"Stopped after {result.turns} {unit} without finishing"
     elif result.status == "timeout":
         text = "Task exceeded its time limit"
-    elif result.status == "stuck" and (result.error or "").startswith(REFUSED_STUCK):
+    elif result.status == "stuck" and (result.error or "").startswith(globals().get("REFUSED_STUCK", "every line was refused")):
         # No model text in it: the reason only counts turns (public #1226).
         text = (
             "Stopped: every planned line was refused for several turns, so nothing ran "
@@ -1824,9 +1824,10 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
+                b.gate.decider = None  # instant commands never call a model
                 b.gate.validated_direct = True
                 try:
-                    await b.raw(lines, untasked=False)
+                    await b.raw(lines, untasked=False, table=False)
                 finally:
                     b.gate.validated_direct = False
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
@@ -2083,15 +2084,21 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.raw_direct(lines)
+                return await self.raw_direct(lines, validated=True)
             finally:
                 await self.label("Listening")
 
-    async def raw_direct(self, lines):
+    async def raw_direct(self, lines, validated=False):
         """Run caller-written lines through the gate with no task behind them:
         a type or key line at an unnamed focus is blocked, and a pixel line is
-        checked against the table."""
-        return await self.brain().raw(lines, untasked=True)
+        checked against the table. Live act passes `validated=True`: the live
+        model resolved every line against a find result first."""
+        b = self.brain()
+        b.gate.validated_direct = validated
+        try:
+            return await b.raw(lines, untasked=True)
+        finally:
+            b.gate.validated_direct = False
 
     async def insert_answer(self, text):
         """Type an answer Freefall gave into the focused field: one `type`

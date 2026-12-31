@@ -249,7 +249,8 @@ def test_a_windows_or_linux_login_whose_only_credential_cue_is_the_password_fiel
             return "typed"
 
     assert run(go([password, email, cont])) == "asked"
-    assert run(go([email, cont])) == "typed", "the gap the password row closes"
+    # Without a named focus the direct type is still ambiguous in V10.
+    assert run(go([email, cont])) == "asked"
 
 
 # ---------------------------------------------------------- B. money buttons

@@ -38,7 +38,7 @@ def test_a_risk_timeout_from_the_config_never_takes_the_late_answer(tmp_path, mo
     gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=cfg.risk_timeout_s, platform="macos")
     v = run(gate.check(parse_line('type "send the payment now"')))
     assert v.backend.startswith("local (decider failed: TimeoutError")
-    assert v.action == "confirm" and v.risk == 1.0
+    assert v.action == "deny" and v.risk == 1.0
 
 
 @pytest.mark.parametrize("answer", [None, False])

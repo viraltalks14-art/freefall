@@ -87,7 +87,7 @@ def _verdict(monkeypatch, **extra):
 def test_ok_in_a_popover_of_a_delete_dialog_asks(monkeypatch):
     el, v = _verdict(monkeypatch, dialog=RISKY)
     assert el["dialog"] == RISKY and el["layer"] == "popover"
-    assert v.action == "confirm" and "in dialog" in v.reason
+    assert v.action == "deny" and "in dialog" in v.reason
 
 
 def test_ok_in_a_popover_without_a_dialog_runs(monkeypatch):

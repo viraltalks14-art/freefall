@@ -122,7 +122,8 @@ def test_return_in_a_compose_box_asks_in_a_send_task_when_the_decider_fails(monk
         task="send Bob the report in Slack",
         decider_fails=True,
     )
-    assert asked == ["press return (risk 1.00 >= 0.6)"] and "press return" not in ran
+    assert len(asked) == 1 and asked[0].startswith("press return")
+    assert "press return" not in ran
     assert 'type #1 "Here is the report"' in ran
 
 

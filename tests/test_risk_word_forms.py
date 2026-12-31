@@ -45,7 +45,7 @@ def floor_asks(name: str) -> bool:
         asyncio.run(
             SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #1", elements=t))
         ).action
-        == "confirm"
+        == "deny"
     )
 
 
@@ -221,7 +221,7 @@ def test_an_icon_button_known_only_by_its_id_asks():
     """No title or label: the id is the only name the gate has."""
     t = parse_table(payload(dict(n=1, role="AXButton", title="", id="send_button", x=2, y=2, w=24, h=8)))
     for gate in (SafetyGate(FakeDecider({"risk": 0})), SafetyGate(None)):
-        assert asyncio.run(gate.check(parse_line("press #1", elements=t))).action == "confirm"
+        assert asyncio.run(gate.check(parse_line("press #1", elements=t))).action == "deny"
 
 
 # Common ids and hyphenated words with no risk word in them stay quiet.
@@ -352,7 +352,7 @@ def check_backend(v, slow, elapsed, decider):
 def test_gate_asks_for_inflected_risky_tasks(task, spelling, decider):
     text = fullwidth(task) if spelling == "fullwidth" else task
     v, slow, elapsed = asyncio.run(gate_verdict(text, decider))
-    assert v.action == "confirm", (text, v)
+    assert v.action == "deny" and v.policy_block, (text, v)
     check_backend(v, slow, elapsed, decider)
 
 

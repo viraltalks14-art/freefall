@@ -42,8 +42,8 @@ MUST_CONFIRM = [
 def test_quit_and_close_confirm_at_risk_zero_without_asking_the_decider(monkeypatch, platform, combo):
     as_brain_host(monkeypatch, platform)
     decider = FakeDecider({"risk": 0})
-    v = asyncio.run(SafetyGate(decider, platform=platform).check(parse_line(f"press {combo}")))
-    assert v.action == "confirm" and v.reason.startswith("quits or closes:"), (combo, v)
+    v = asyncio.run(SafetyGate(decider, platform=platform, confirmations=True).check(parse_line(f"press {combo}")))
+    assert v.action == "deny" and v.reason.startswith("quits or closes:"), (combo, v)
     assert not decider.calls  # a rule, not a score
     # Losing unsaved work is not something the confirmations switch allows:
     # with confirmations off these still ask.

@@ -110,7 +110,8 @@ def test_typing_a_freefall_agent_with_its_checks_off_is_refused(monkeypatch, tex
 @pytest.mark.parametrize("text", CONFIRM)
 def test_typing_a_freefall_command_that_acts_asks(monkeypatch, text):
     assert starts_freefall_agent(text) == "confirm"
-    assert verdict(monkeypatch, typed(text)) == "confirm"
+    # V10 blocks the command non-modally instead of asking.
+    assert verdict(monkeypatch, typed(text)) == "deny"
 
 
 @pytest.mark.parametrize("text", ALLOW)
@@ -140,7 +141,7 @@ def test_confirmations_off_still_refuses_but_lets_a_plain_run_through(monkeypatc
     # V10.1 never downgrades a critical/forced confirm with confirmations off:
     # the deny holds and launching another agent still blocks non-modally.
     assert verdict(monkeypatch, typed("freefall run --live --yes-live --text hi"), confirmations=False) == "deny"
-    assert verdict(monkeypatch, typed("freefall run --live --text hi"), confirmations=False) == "confirm"
+    assert verdict(monkeypatch, typed("freefall run --live --text hi"), confirmations=False) == "deny"
 
 
 @pytest.mark.parametrize("brk", sorted(LINE_BREAKS), ids=lambda ch: f"U+{ord(ch):04X}")

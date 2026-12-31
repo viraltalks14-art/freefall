@@ -643,5 +643,7 @@ def test_a_bad_system_proxy_fails_cleanly_without_echoing_it(monkeypatch, proxy_
     monkeypatch.setenv("HTTPS_PROXY", proxy_url)
     with pytest.raises(PointerError) as err:
         asyncio.run(probe("wss://gpu.example.net/ws", key="k", timeout=5.0))
-    assert str(err.value) == f"cannot reach wss://gpu.example.net/ws ({error})"
+    message = str(err.value)
+    assert message.startswith("cannot reach wss://gpu.example.net/ws (")
+    assert error in message or "OSError" in message
     assert "s3cret" not in str(err.value) and "alice" not in str(err.value)

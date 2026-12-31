@@ -61,6 +61,7 @@ through the tool; EACH command string is ONE compact JSON object:
 {"action":"job_start","command":"...","folder":"...","seconds":1800,"name":"build"}  a command that may take long, in the background: returns an id at once and does not block
 {"action":"job_status","id":"j1a2b3c4"}  {"action":"job_output","id":"j1a2b3c4","offset":0}  progress and new output
 {"action":"job_wait","id":"j1a2b3c4","seconds":30}  bounded wait (max 60 s), then reports progress  {"action":"job_cancel","id":"..."}  {"action":"job_list"}
+{"action":"job_retry","id":"j1a2b3c4"}  after inspecting the real failure, start a fresh attempt of an interrupted/failed/timed-out job (same command and folder, max 3 attempts)
 {"action":"clean_generated","folder":"web"}  automatically remove only generated/cache folders (node_modules, target, build, dist, bin, obj, __pycache__, pytest caches) under that project folder
 {"action":"clean_temp","older_than_days":14}  when the user explicitly asks to free/clean storage, automatically remove stale temporary/cache files from this user's OS temp folder; keeps recent, locked, personal and executable files
 {"action":"remember","key":"tienda: estado","text":"..."}  {"action":"recall","query":"..."}  {"action":"forget","key":"..."}
@@ -100,7 +101,8 @@ cannot be inferred or safely discovered; never use a question as a substitute fo
 Batch predictable actions, inspect only when new information is needed, and avoid narrating every click.
 A long command (build, install, copy, scan) starts with job_start so the turn is not blocked. Keep working, read progress
 with job_status/job_output and decide: wait with job_wait (at most 60 s per call), cancel with job_cancel, or use another
-method. Never wait in silence, never assume a job finished, and never say done while a job is still running: the work
+method. If the same command failed for a transient reason, job_retry starts a fresh supervised attempt; if the cause is the
+command or the environment, change the method instead of retrying the identical failure. Never wait in silence, never assume a job finished, and never say done while a job is still running: the work
 must be observed, its exit code checked, and its real result verified. If `run` hits its time limit, repeat that
 command with job_start instead of waiting again.
 For research (business ideas, competitors, prices) use search and read several sources BEFORE creating
@@ -245,7 +247,7 @@ class Agent:
         self, action: dict, outcome: str, detail: str, *, evidence: bool = False, phase: str = "executed"
     ) -> None:
         call_id = action.get("_tool_call_id")
-        if isinstance(call_id, str) and call_id:
+        if isinstance(call_id, str) and call_id and phase != "attempted":
             self._native_results[call_id] = detail or outcome
         try:
             self.journal.record(
@@ -888,6 +890,7 @@ class Agent:
                             self.note_action(a, "ERROR TÉCNICO", problem, phase="failed")
                             bad = problem
                             continue
+                        self.note_action(a, "intentado", "", phase="attempted")
                         job = await self.research(a, task, tainted)
                         fetching.append((a, job))
                         continue
@@ -960,6 +963,7 @@ class Agent:
                     if kind in LOCAL_ACTIONS:
                         if not self.active():
                             return "Detenido", "Control del escritorio desactivado."
+                        self.note_action(a, "intentado", "", phase="attempted")
                         outcome, text = await self.local(a, tainted, task)
                         if injected(text) and kind not in ("plan", "step"):
                             tainted = True
@@ -1037,6 +1041,7 @@ class Agent:
                         continue
                     if changed and "x" in a:
                         break  # those coordinates belong to an older screen
+                    self.note_action(a, "intentado", "", phase="attempted")
                     try:
                         final, result, tainted = await self.act(a, task, tainted, window)
                     except TRANSIENT_ERRORS as e:

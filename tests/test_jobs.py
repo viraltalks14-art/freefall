@@ -630,3 +630,35 @@ def test_the_agent_retries_a_failed_job_with_its_stored_command(base):
     retried = next(item for item in agent.jobs._jobs.values() if item.parent_id == failed.id)
     assert agent.jobs.wait(retried.id, 5)
     assert retried.status == "failed"
+
+
+def test_an_interrupted_job_can_be_resumed_after_restart(tmp_path, base):
+    ws, _ = base
+    path = tmp_path / "jobs.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "jobs": [
+                    {
+                        "id": "jrestart",
+                        "command": "python s.py",
+                        "folder": "p",
+                        "name": "prueba",
+                        "started": time.time() - 30,
+                        "status": "running",
+                        "limit": 10,
+                        "task_id": "task-1",
+                    }
+                ],
+            }
+        )
+    )
+    runner = JobRunner(ws, path, poll=0.01)
+    interrupted = runner._get("jrestart")
+    assert interrupted.status == "interrupted"
+    resumed = runner.retry("jrestart")
+    assert resumed.attempt == 2 and resumed.parent_id == "jrestart"
+    assert runner.wait(resumed.id, 5)
+    assert resumed.status == "done"
+    assert resumed.task_id == "task-1"

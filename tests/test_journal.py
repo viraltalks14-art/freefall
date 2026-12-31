@@ -109,6 +109,8 @@ def test_agent_records_actions_and_closes_the_journal(tmp_path):
     assert journal.data["status"] == "completed"
     assert journal.data["objective"] == "recuerda el estado"
     assert any('"action": "list_files"' in row["action"] for row in journal.data["records"])
+    phases = [row["phase"] for row in journal.data["records"] if '"action": "list_files"' in row["action"]]
+    assert "attempted" in phases and "executed" in phases
 
 
 def test_journal_keeps_attempted_executed_and_verified_evidence_separate(tmp_path):

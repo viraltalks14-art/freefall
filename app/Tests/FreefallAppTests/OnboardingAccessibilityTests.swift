@@ -88,7 +88,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
              "Cloud speech to text", "Also speak replies", "Reply voice: On this Mac", "Reply voice: OpenAI",
              "Play a test reply", "Skip", "Continue"],
     .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
-                "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open Freefall from any app",
+                "Mode: Guide", "Press Escape twice to stop everything", "Routine actions run automatically", "to open Freefall from any app",
                 "Open Freefall at login", "Remember my recent tasks", "Back", "Done"],
 ]
 

@@ -128,3 +128,28 @@ def test_journal_keeps_attempted_executed_and_verified_evidence_separate(tmp_pat
     assert "[attempted/intentado]" in loaded.render()
     assert "[verified/verified]" in loaded.render()
     assert "2 GB libres confirmados" in loaded.evidence()
+
+
+def test_a_malformed_phase_does_not_quarantine_the_journal(tmp_path):
+    path = tmp_path / "journal.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "id": "x",
+                "objective": "prueba",
+                "task_id": "task-1",
+                "status": "completed",
+                "created": "2026-01-01T00:00:00+00:00",
+                "updated": "2026-01-01T00:00:00+00:00",
+                "summary": "",
+                "records": [
+                    {"at": "", "kind": "tool", "action": "run", "outcome": "ok", "detail": "hecho", "phase": ["bad"]}
+                ],
+                "previous": None,
+            }
+        )
+    )
+    loaded = Journal(path)
+    assert loaded.data["records"][0]["phase"] == "executed"
+    assert not list(tmp_path.glob("journal.json.corrupt-*"))

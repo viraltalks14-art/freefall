@@ -111,7 +111,7 @@ class Journal:
                     "detail": _clean(item.get("detail"), MAX_DETAIL),
                     "evidence": bool(item.get("evidence")),
                     "phase": _clean(item.get("phase"), 20)
-                    if item.get("phase") in PHASES
+                    if isinstance(item.get("phase"), str) and item.get("phase") in PHASES
                     else ("verified" if item.get("evidence") else "executed"),
                 }
             )
@@ -216,7 +216,7 @@ class Journal:
                     "outcome": _clean(outcome, 40),
                     "detail": _clean(detail, MAX_DETAIL),
                     "evidence": bool(evidence),
-                    "phase": phase if phase in PHASES else "executed",
+                    "phase": phase if isinstance(phase, str) and phase in PHASES else "executed",
                 }
             )
             self.data["records"] = records[-MAX_RECORDS:]

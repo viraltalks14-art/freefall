@@ -179,7 +179,9 @@ def test_held_modifier_runs_normally_but_delete_is_blocked_without_prompt(monkey
     asyncio.run(run())
 
 
-def test_confirmations_off_does_not_bypass_critical_action_blocks():
+def test_confirmations_off_does_not_bypass_critical_action_blocks(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+
     async def run():
         async with client("background", confirmations=False) as (ws, s):
             assert s.confirmations is False and s.capture_mode == "screen"

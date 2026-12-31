@@ -47,7 +47,7 @@ def test_browser_snapshot_redacts_sensitive_values(tmp_path):
         "text": "",
         "elements": [
             {"ref": 1, "name": "Número de tarjeta", "type": "text", "value": "4111111111111111"},
-            {"ref": 2, "name": "Correo electrónico", "type": "email", "value": "persona@example.test"},
+            {"ref": 2, "name": "Correo electrónico", "type": "email", "value": "persona@example.com"},
             {"ref": 3, "name": "Buscar", "type": "text", "value": "gatos"},
         ],
     }
@@ -70,7 +70,7 @@ def test_browser_submit_protects_forms_with_card_fields():
 
 def test_web_urls_cannot_embed_credentials():
     with pytest.raises(ValueError, match="credenciales"):
-        web.check_url("https://usuario:secreto@example.test/path")
+        web.check_url("https://usuario:secreto@example.com/path")
 
 
 def test_figures_need_their_source():

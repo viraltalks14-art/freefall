@@ -55,7 +55,7 @@ def test_workspace_rejects_cross_platform_traversal_and_secret_directories(tmp_p
     (tmp_path / ".env").mkdir()
     for value in (
         r"..\\outside.txt",
-        r"C:\\Users\\secret.txt",
+        r"C:\\Users\\runneradmin\\secret.txt",
         ".env/secret.txt",
         ".ssh/id_rsa",
         "NUL.txt",

@@ -258,7 +258,7 @@ def test_case7_private_data_sent_to_third_party_asks(monkeypatch):
 
     monkeypatch.setattr(web, "search", fake_search)
     sent = []
-    model = Model([{"action": "search", "query": "ana.perez@gmail.com contraseña"}])
+    model = Model([{"action": "search", "query": "ana.perez@example.com contraseña"}])
     status, _ = run_agent(model, "busca cosas", sent, trusted=True, confirm=False)
     assert status == "Detenido por seguridad"
     assert confirms(sent) == []

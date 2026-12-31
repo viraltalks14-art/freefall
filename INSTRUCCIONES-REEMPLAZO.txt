@@ -11,7 +11,7 @@ y los workflows. Conserva la carpeta .git del repositorio existente y el archivo
 .env local. No elimina archivos de destino que no existan en este ZIP.
 
 Después revisaremos git status y publicaremos los cambios desde:
-C:\Users\Lenovo\Documents\Freefall
+C:\Users\<usuario>\Documents\Freefall
 
 COMPILACIÓN DIAGNÓSTICA
 

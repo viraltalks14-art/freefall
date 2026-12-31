@@ -59,7 +59,7 @@ def test_read_only_shell_query_requires_persistent_desktop_trust():
 
 def test_shell_chaining_with_unrequested_deletion_and_system_actions_stays_blocked():
     for command in (
-        "Get-Volume; Remove-Item C:\\Users\\me\\Documents -Recurse\n",
+        "Get-Volume; Remove-Item C:\\Users\\runneradmin\\Documents -Recurse\n",
         "Get-Volume | ForEach-Object { Remove-Item $_.Path }\n",
         "Get-Volume | Out-String; shutdown /s\n",
         "Get-Process | ForEach-Object { $_.Kill() }\n",
@@ -71,7 +71,7 @@ def test_shell_chaining_with_unrequested_deletion_and_system_actions_stays_block
 
 def test_destructive_or_administrative_commands_remain_blocked_even_when_trusted():
     for command in (
-        "Remove-Item C:\\Users\\me\\Downloads\\* -Recurse -Force\n",
+        "Remove-Item C:\\Users\\runneradmin\\Downloads\\* -Recurse -Force\n",
         "del /s /q C:\\data\\*\n",
         "Clear-RecycleBin -Force\n",
         "format c:\n",
@@ -91,7 +91,7 @@ def test_user_requested_project_commands_can_run_in_the_native_terminal():
 
 def test_unrequested_destructive_inline_commands_and_shell_chaining_stay_blocked():
     for command in (
-        "python -c \"import shutil; shutil.rmtree('C:/Users/me')\"\n",
+        "python -c \"import shutil; shutil.rmtree('C:/Users/runneradmin')\"\n",
         "python main.py; Remove-Item C:\\data -Recurse\n",
         "Get-Volume && shutdown /s\n",
     ):
@@ -166,9 +166,11 @@ def test_general_native_commands_are_allowed_when_linked_to_user_task():
 
 
 def test_host_file_changes_are_allowed_but_system_critical_commands_are_not():
-    assert _type("Set-Content C:\\Users\\me\\note.txt 'hola'\n", task="crea una nota").level == LOW
+    assert _type("Set-Content C:\\Users\\runneradmin\\note.txt 'hola'\n", task="crea una nota").level == LOW
     assert (
-        _type("Remove-Item C:\\Users\\me\\Downloads\\*.tmp -Force\n", task="limpia los temporales de Descargas").level
+        _type(
+            "Remove-Item C:\\Users\\runneradmin\\Downloads\\*.tmp -Force\n", task="limpia los temporales de Descargas"
+        ).level
         == LOW
     )
     for command in (
@@ -195,7 +197,7 @@ def test_enter_executes_task_authorized_native_shell_commands_but_not_critical_o
         trusted=True,
     )
     assert result.level == LOW
-    focused["value"] = "Set-Content C:\\Users\\me\\note.txt 'hola'"
+    focused["value"] = "Set-Content C:\\Users\\runneradmin\\note.txt 'hola'"
     result = classify(
         {"action": "keys", "combo": "enter"},
         {"front_process": "windowsterminal", "focused": focused},

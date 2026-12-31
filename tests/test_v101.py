@@ -149,12 +149,12 @@ def test_a_blocked_line_drops_the_rest_and_posts_nothing(monkeypatch):
 @pytest.mark.parametrize(
     "action, task",
     [
-        ({"action": "search", "query": "ana.perez@gmail.com"}, "busca ana.perez@gmail.com"),
+        ({"action": "search", "query": "ana.perez@example.com"}, "busca ana.perez@example.com"),
         ({"action": "search", "query": "password: hunter2"}, "busca password: hunter2"),
         ({"action": "search", "query": "4111 1111 1111 1111"}, "busca 4111 1111 1111 1111"),
         (
-            {"action": "read", "url": "https://example.com/?email=ana.perez@gmail.com"},
-            "lee https://example.com/?email=ana.perez@gmail.com",
+            {"action": "read", "url": "https://example.com/?email=ana.perez@example.com"},
+            "lee https://example.com/?email=ana.perez@example.com",
         ),
     ],
 )

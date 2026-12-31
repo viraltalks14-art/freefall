@@ -39,7 +39,8 @@ jobs:
           echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - name: Codex CLI, in the default per-user npm prefix
         shell: pwsh
-        run: |
+        # The version is pinned by CODEX_VERSION; zizmor cannot see the env var.
+        run: |  # zizmor: ignore[adhoc-packages]
           npm install -g --prefix "$env:APPDATA\npm" "@openai/codex@$env:CODEX_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
       - name: Windows ACL and Codex tests

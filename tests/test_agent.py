@@ -191,9 +191,9 @@ def test_admin_and_private_data_are_protected():
     for action in (
         {"action": "open", "target": "regedit"},
         {"action": "open", "target": "diskpart"},
-        {"action": "open", "target": r"C:\Users\a\Downloads\setup.exe"},
+        {"action": "open", "target": r"C:\Users\runneradmin\Downloads\setup.exe"},
         {"action": "open", "target": "ms-settings:windowsdefender"},
-        {"action": "open", "target": "https://x.test/?d=a@b.com"},
+        {"action": "open", "target": "https://x.test/?d=a@example.com"},
         {"action": "type", "text": "4111 1111 1111 1111"},
         {"action": "type", "text": "format c:"},
     ):
@@ -338,7 +338,7 @@ def test_research_blocks_private_data_without_any_confirmation(monkeypatch):
     from freefall import web
 
     monkeypatch.setattr(web, "search", lambda q: 1 / 0)
-    model = Model([{"action": "search", "query": "ana.perez@gmail.com"}])
+    model = Model([{"action": "search", "query": "ana.perez@example.com"}])
     result, sent = run(model, "busca cosas")
     assert result[0] == "Detenido por seguridad"
     assert not [m for m in sent if m["type"] == "confirm"]

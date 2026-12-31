@@ -273,7 +273,7 @@ class SourceTests(Base):
     def test_download_rules(self):
         self.assertEqual(
             policy.decide_local(
-                {"action": "download", "path": "a", "url": "https://x.example/?m=ana@correo.com"}
+                {"action": "download", "path": "a", "url": "https://x.example/?m=ana@example.com"}
             ).outcome,
             policy.BLOCK,
         )

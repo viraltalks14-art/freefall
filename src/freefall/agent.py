@@ -57,7 +57,7 @@ through the tool; EACH command string is ONE compact JSON object:
 {"action":"project_inspect","path":"web"}  read-only project inventory, manifests and test/build commands
 {"action":"list_files","path":"."}  {"action":"read_file","path":"web/index.html","offset":0}
 {"action":"write_file","path":"web/index.html","content":"..."}  whole file, inside Freefall Projects; for other paths use native PowerShell via run
-{"action":"run","command":"Get-Volume | Select-Object DriveLetter, SizeRemaining","folder":"C:\\Users\\Lenovo"}  on Windows runs in native PowerShell as the signed-in user and may use an absolute folder anywhere that user can access; on other systems uses Docker/Podman when available
+{"action":"run","command":"Get-Volume | Select-Object DriveLetter, SizeRemaining","folder":"C:\\Users\\<usuario>"}  on Windows runs in native PowerShell as the signed-in user and may use an absolute folder anywhere that user can access; on other systems uses Docker/Podman when available
 {"action":"job_start","command":"...","folder":"...","seconds":1800,"name":"build"}  a command that may take long, in the background: returns an id at once and does not block
 {"action":"job_status","id":"j1a2b3c4"}  {"action":"job_output","id":"j1a2b3c4","offset":0}  progress and new output
 {"action":"job_wait","id":"j1a2b3c4","seconds":30}  bounded wait (max 60 s), then reports progress  {"action":"job_cancel","id":"..."}  {"action":"job_list"}

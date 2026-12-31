@@ -229,7 +229,10 @@ def test_strong_card_and_signature_names_still_ask_alone(platform):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line('type #1 "x"', element(p, 1, "field", name)))
-        assert v.action == "deny" and v.policy_block and asked == [] and f"blocked by policy: {category}" in v.reason, (name, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and f"blocked by policy: {category}" in v.reason, (
+            name,
+            v,
+        )
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -249,7 +252,11 @@ def test_nav_roles_still_ask_for_actions(platform):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line("press #1", element(p, 1, kind, name)))
-        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (kind, name, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (
+            kind,
+            name,
+            v,
+        )
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -295,7 +302,11 @@ def test_dialog_rule_still_asks_for_commit_buttons(platform):
         v = verdict(
             gate(p, asked=asked, answer=False), line("press #1", element(p, 1, "button", button, dialog=dialog))
         )
-        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (button, dialog, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (
+            button,
+            dialog,
+            v,
+        )
 
 
 # ------------------------------------------------------------------ 4. Tab
@@ -349,7 +360,10 @@ def test_a_failed_read_asks_for_lines_that_land_somewhere(platform):
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text), blind=blind)
         assert v.action == "deny" and v.policy_block and v.uncertain and asked == [], (text, v)
-        assert v.reason in (f"blocked by policy: {blind} (no ejecutado: destino incierto)", "the focused element is unknown (no ejecutado: destino incierto)"), (text, v)
+        assert v.reason in (
+            f"blocked by policy: {blind} (no ejecutado: destino incierto)",
+            "the focused element is unknown (no ejecutado: destino incierto)",
+        ), (text, v)
     for text in ("scroll 20 30 0 3", "move 20 30", "press cmd+c" if p == "macos" else "press ctrl+c", "wait 1"):
         asked = []
         v = verdict(gate(p, asked=asked), line(text), blind=blind)

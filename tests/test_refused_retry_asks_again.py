@@ -63,9 +63,7 @@ def test_critical_delete_retries_are_blocked_without_prompt_or_execution(monkeyp
 
 def test_repeated_critical_delete_never_reaches_desktop(monkeypatch):
     as_brain_host(monkeypatch, "macos")
-    (state, posted, asked, blocked), _ = run_task(
-        monkeypatch, [[DELETE], [DELETE], [DELETE]], 0.1
-    )
+    (state, posted, asked, blocked), _ = run_task(monkeypatch, [[DELETE], [DELETE], [DELETE]], 0.1)
     assert state in ("done", "stopped")
     assert posted == []
     assert asked == 0

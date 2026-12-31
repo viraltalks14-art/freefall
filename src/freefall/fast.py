@@ -5,12 +5,33 @@ from __future__ import annotations
 import re
 import unicodedata
 
-APPS = {"chrome", "google chrome", "edge", "firefox", "bloc de notas", "notepad", "calculadora", "paint",
-        "explorador", "explorador de archivos", "navegador"}
+APPS = {
+    "chrome",
+    "google chrome",
+    "edge",
+    "firefox",
+    "bloc de notas",
+    "notepad",
+    "calculadora",
+    "paint",
+    "explorador",
+    "explorador de archivos",
+    "navegador",
+}
 KEYS = {
-    "copia": "ctrl+c", "copialo": "ctrl+c", "pega": "ctrl+v", "pegalo": "ctrl+v", "selecciona todo": "ctrl+a",
-    "deshaz": "ctrl+z", "guarda": "ctrl+s", "guardalo": "ctrl+s", "nueva pestana": "ctrl+t",
-    "abre una pestana": "ctrl+t", "cierra la pestana": "ctrl+w", "baja": "pagedown", "sube": "pageup",
+    "copia": "ctrl+c",
+    "copialo": "ctrl+c",
+    "pega": "ctrl+v",
+    "pegalo": "ctrl+v",
+    "selecciona todo": "ctrl+a",
+    "deshaz": "ctrl+z",
+    "guarda": "ctrl+s",
+    "guardalo": "ctrl+s",
+    "nueva pestana": "ctrl+t",
+    "abre una pestana": "ctrl+t",
+    "cierra la pestana": "ctrl+w",
+    "baja": "pagedown",
+    "sube": "pageup",
 }
 
 

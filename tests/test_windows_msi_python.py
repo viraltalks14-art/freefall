@@ -117,7 +117,7 @@ def test_a_312_host_ships_wheels_for_the_embedded_313():
     assert "--report $Report @ForEmbedded" in SCRIPT
     assert "--no-index $Root @ForEmbedded" in SCRIPT
     # What ships is checked again by the embedded interpreter.
-    assert "& $Python -I -B -c \"import sys; sys.path.append(sys.argv[1]); from pip._internal" in SCRIPT
+    assert '& $Python -I -B -c "import sys; sys.path.append(sys.argv[1]); from pip._internal' in SCRIPT
     assert "& $Pip -I -m pip check" in SCRIPT
 
 

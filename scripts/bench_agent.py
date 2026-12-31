@@ -16,8 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from freefall import agent as new  # noqa: E402
 
 MODEL_S, WINDOW_S = 1.5, 0.05  # assumed latencies
-STEPS = [{"action": "open", "target": "chrome"}, {"action": "keys", "combo": "ctrl+l"},
-         {"action": "type", "text": "diseño web precios"}, {"action": "keys", "combo": "enter"}]
+STEPS = [
+    {"action": "open", "target": "chrome"},
+    {"action": "keys", "combo": "ctrl+l"},
+    {"action": "type", "text": "diseño web precios"},
+    {"action": "keys", "combo": "enter"},
+]
 
 
 class Model:
@@ -30,7 +34,7 @@ class Model:
         if "check another agent" in messages[0].content:
             yield json.dumps({"action": "verdict", "status": "verified", "evidence": "ok"})
             return
-        for a in STEPS[self.done:] + [{"action": "done"}]:
+        for a in STEPS[self.done :] + [{"action": "done"}]:
             yield json.dumps(a) + "\n"
 
 

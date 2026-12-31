@@ -326,7 +326,9 @@ def failure_message(result) -> str:
         text = f"Stopped after {result.turns} {unit} without finishing"
     elif result.status == "timeout":
         text = "Task exceeded its time limit"
-    elif result.status == "stuck" and (result.error or "").startswith(globals().get("REFUSED_STUCK", "every line was refused")):
+    elif result.status == "stuck" and (result.error or "").startswith(
+        globals().get("REFUSED_STUCK", "every line was refused")
+    ):
         # No model text in it: the reason only counts turns (public #1226).
         text = (
             "Stopped: every planned line was refused for several turns, so nothing ran "

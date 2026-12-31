@@ -5,12 +5,15 @@ import pytest
 from freefall.actions import validate
 
 
-@pytest.mark.parametrize("action", [
-    {"action": "click", "x": math.nan, "y": 1},
-    {"action": "click", "x": math.inf, "y": 1},
-    {"action": "wait", "seconds": math.nan},
-    {"action": "run", "command": "python -V", "seconds": math.inf},
-])
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "click", "x": math.nan, "y": 1},
+        {"action": "click", "x": math.inf, "y": 1},
+        {"action": "wait", "seconds": math.nan},
+        {"action": "run", "command": "python -V", "seconds": math.inf},
+    ],
+)
 def test_non_finite_numbers_are_rejected(action):
     assert "inválidos" in validate(action)
 

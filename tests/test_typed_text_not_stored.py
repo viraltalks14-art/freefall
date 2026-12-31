@@ -86,9 +86,9 @@ def test_a_remembered_value_is_scrubbed_wherever_it_appears():
 
 
 def test_the_kind_comes_from_the_gate_reason():
-    assert typed_kind("blocked by policy: credentials: the focused field is a password field, or could not be read") == (
-        "password"
-    )
+    assert typed_kind(
+        "blocked by policy: credentials: the focused field is a password field, or could not be read"
+    ) == ("password")
     assert typed_kind('blocked by policy: credentials: field "Username"') == "credential"
     assert typed_kind('blocked by policy: payment: field "CVV"') == "payment"
     assert typed_kind("") == "text" and typed_kind(None) == "text"

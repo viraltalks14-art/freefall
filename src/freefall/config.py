@@ -211,7 +211,9 @@ class Config:
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
     # safety
-    risk_threshold: float = 0.6  # normalized 0..1; conservative findings are auto-run only when noncritical and unambiguous
+    risk_threshold: float = (
+        0.6  # normalized 0..1; conservative findings are auto-run only when noncritical and unambiguous
+    )
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
     # First tier of the risk check: `press #N` on, or `type #N` of one plain

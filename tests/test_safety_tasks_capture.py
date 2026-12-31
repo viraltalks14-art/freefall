@@ -214,9 +214,9 @@ def test_windows_launch_check_stays_fast_at_the_type_cap():
 def test_rule_confirm_beats_low_risk():
     # Deleting files by shortcut asks even when the decider says low risk.
     for line in ("press cmd+delete", "press cmd+shift+delete"):
-        assert (
-            run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line(line))).action == "deny"
-        ), line
+        assert run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line(line))).action == "deny", (
+            line
+        )
 
 
 def test_decider_risk_threshold_and_normalization():

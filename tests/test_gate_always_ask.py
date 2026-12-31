@@ -577,7 +577,11 @@ def test_split_names_ask(platform, name, category):
     for e in (el(p, 2, "button", name), dict(el(p, 2, "button", ""), id=name)):
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line("press #2", e))
-        assert v.action == "deny" and v.policy_block and asked == [] and f"blocked by policy: {category}" in v.reason, (name, e, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and f"blocked by policy: {category}" in v.reason, (
+            name,
+            e,
+            v,
+        )
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -781,7 +785,11 @@ def test_subscribe_rent_and_reorder_ask(platform, word):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), **kw)
-        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (word, text, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy" in v.reason, (
+            word,
+            text,
+            v,
+        )
         if word.isascii():
             assert "blocked by policy: payment" in v.reason, (word, v)
 
@@ -864,7 +872,11 @@ def test_review_purchases_ask(platform, word):
     ]:
         asked = []
         v = verdict(gate(p, asked=asked, answer=False), line(text, *els), **kw)
-        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy: payment" in v.reason, (word, text, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy: payment" in v.reason, (
+            word,
+            text,
+            v,
+        )
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -874,7 +886,10 @@ def test_ok_in_a_subscription_dialog_asks(platform):
         v = verdict(
             gate(platform, asked=asked, answer=False), line("press #2", el(platform, 2, "button", "OK", dialog=dialog))
         )
-        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy: payment" in v.reason, (dialog, v)
+        assert v.action == "deny" and v.policy_block and asked == [] and "blocked by policy: payment" in v.reason, (
+            dialog,
+            v,
+        )
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)

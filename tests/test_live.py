@@ -1168,7 +1168,7 @@ def test_live_critical_act_is_blocked_without_confirmation_and_stop_clears_it(mo
                 assert not s.pending
                 assert not s.acted
                 assert not any(k in ("confirm.request", "computer.commands") for k, _ in list(sent._queue))
-                (name, result), = s.live.backend.results
+                ((name, result),) = s.live.backend.results
                 assert name == "act" and not result["ok"] and "denied" in result["error"]
                 await s.stop()
                 assert not s.pending and not s.acting and not s.stopping
@@ -1237,7 +1237,9 @@ def test_a_denied_live_act_drops_queued_acts_and_draws_without_prompt(monkeypatc
                     await s.live._on_event(LiveEvent("tool_call", call_id=cid, name=name, args={"lines": lines}))
                 await asyncio.gather(*list(s.live.tasks), return_exceptions=True)
                 assert not s.pending and not s.acting
-                results = {call_id: result for (name, result), call_id in zip(s.live.backend.results, ("a1", "a2", "d1"))}
+                results = {
+                    call_id: result for (name, result), call_id in zip(s.live.backend.results, ("a1", "a2", "d1"))
+                }
                 assert not results["a1"]["ok"] and "denied" in results["a1"]["error"]
                 assert not results["a2"]["ok"] and QUEUED_AFTER_DENY in results["a2"]["error"]
                 assert not results["d1"]["ok"] and QUEUED_AFTER_DENY in results["d1"]["error"]

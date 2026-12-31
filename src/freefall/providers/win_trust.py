@@ -12,8 +12,10 @@ import os
 import re
 
 _TRUSTED = {
-    "BA", "S-1-5-32-544",  # Administrators
-    "SY", "S-1-5-18",  # SYSTEM
+    "BA",
+    "S-1-5-32-544",  # Administrators
+    "SY",
+    "S-1-5-18",  # SYSTEM
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
 }
 _OWNER_ALIASES = {"CO", "OW", "S-1-3-0", "S-1-3-4"}  # stand for the (already checked) owner

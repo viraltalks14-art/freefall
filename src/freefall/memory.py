@@ -16,7 +16,9 @@ from .risk import EMAIL, private
 from .storage import atomic_write_json, file_lock
 
 MAX_NOTES, MAX_TEXT = 500, 1000
-CREDENTIAL = re.compile(r"(?i)\b(contrase(ñ|n)a|password|passwd|pwd|pin|cvv|token|api[ _-]?key|secret)\b\s*(es\b|is\b|:|=)")
+CREDENTIAL = re.compile(
+    r"(?i)\b(contrase(ñ|n)a|password|passwd|pwd|pin|cvv|token|api[ _-]?key|secret)\b\s*(es\b|is\b|:|=)"
+)
 PHONE = re.compile(r"(?<![\w])(?:\+?\d{1,3}[ .()/-]?)?(?:\d[ .()/-]?){8,12}(?![\w])")
 
 
@@ -32,10 +34,17 @@ class Memory:
     def _load(self) -> dict:
         try:
             data = json.loads(self.path.read_text("utf-8"))
-            if (isinstance(data, dict) and len(data) <= MAX_NOTES
-                    and all(isinstance(k, str) and isinstance(v, dict)
-                            and isinstance(v.get("text"), str) and len(v["text"]) <= MAX_TEXT
-                            for k, v in data.items())):
+            if (
+                isinstance(data, dict)
+                and len(data) <= MAX_NOTES
+                and all(
+                    isinstance(k, str)
+                    and isinstance(v, dict)
+                    and isinstance(v.get("text"), str)
+                    and len(v["text"]) <= MAX_TEXT
+                    for k, v in data.items()
+                )
+            ):
                 return data
         except FileNotFoundError:
             return {}
@@ -106,5 +115,9 @@ class Memory:
                 phrase = 2 if query.strip() and query.strip().lower() in f"{key} {note['text']}".lower() else 0
                 scored.append((phrase, hits, order, key, note))
             scored.sort(key=lambda item: item[:3], reverse=True)
-            return "\n".join(f"- {key} ({note.get('updated', '?')}): {note['text']}"
-                             for _, _, _, key, note in scored[:limit]) or "(vacía)"
+            return (
+                "\n".join(
+                    f"- {key} ({note.get('updated', '?')}): {note['text']}" for _, _, _, key, note in scored[:limit]
+                )
+                or "(vacía)"
+            )

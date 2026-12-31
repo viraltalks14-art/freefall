@@ -53,7 +53,20 @@ def test_plan_persistence_contains_a_bounded_audit_trail(tmp_path):
 def test_workspace_rejects_cross_platform_traversal_and_secret_directories(tmp_path):
     ws = Workspace(tmp_path, engine=["docker"])
     (tmp_path / ".env").mkdir()
-    for value in (r"..\\outside.txt", r"C:\\Users\\secret.txt", ".env/secret.txt", ".ssh/id_rsa", "NUL.txt", "COM¹.log", "foo:bar", "bad|name", "bad?name", "badname.", "badname ", "bad\nname"):
+    for value in (
+        r"..\\outside.txt",
+        r"C:\\Users\\secret.txt",
+        ".env/secret.txt",
+        ".ssh/id_rsa",
+        "NUL.txt",
+        "COM¹.log",
+        "foo:bar",
+        "bad|name",
+        "bad?name",
+        "badname.",
+        "badname ",
+        "bad\nname",
+    ):
         with pytest.raises(ValueError):
             ws.path(value)
 
@@ -85,7 +98,8 @@ def test_project_inspector_detects_frameworks_and_commands(tmp_path):
 def test_browser_redacts_personal_data_from_page_text_and_values():
     browser = Browser.__new__(Browser)
     browser.evaluate = lambda _script: {
-        "url": "https://example.com", "title": "Contactos",
+        "url": "https://example.com",
+        "title": "Contactos",
         "text": "Correo: ana@example.com\nTeléfono: +34 600 123 456\nConsulta: gatos",
         "elements": [
             {"ref": 1, "name": "Búsqueda", "type": "text", "value": "ana@example.com"},
@@ -102,7 +116,10 @@ def test_browser_redacts_personal_data_from_page_text_and_values():
 def test_browser_submission_with_personal_fields_is_blocked():
     browser = Browser.__new__(Browser)
     browser.evaluate = lambda _script: {
-        "type": "submit", "hints": "submit", "label": "Enviar", "formText": "https://example.com/contact",
+        "type": "submit",
+        "hints": "submit",
+        "label": "Enviar",
+        "formText": "https://example.com/contact",
         "formFields": ["text contactEmail email", "submit send"],
     }
     assert browser._element(1)["secretForm"] is True
@@ -140,12 +157,12 @@ def test_web_refuses_encoded_personal_data_in_urls():
 def test_browser_redacts_personal_data_in_titles_and_element_names():
     browser = Browser.__new__(Browser)
     browser.evaluate = lambda _script: {
-        "url": "https://example.com", "title": "Cuenta de ana@example.com",
+        "url": "https://example.com",
+        "title": "Cuenta de ana@example.com",
         "text": "Página pública",
         "elements": [
             {"ref": 1, "name": "Enviar a ana@example.com", "type": "button", "value": ""},
-            {"ref": 2, "name": "País", "type": "select", "value": "ES",
-             "options": ["España", "ana@example.com"]},
+            {"ref": 2, "name": "País", "type": "select", "value": "ES", "options": ["España", "ana@example.com"]},
         ],
     }
     page = browser.snapshot()
@@ -224,12 +241,14 @@ def test_plan_refuses_unsafe_source_urls_and_scrubs_persisted_contact_data(tmp_p
     plan = Plan(path)
     plan.set("a||investigar", "investigación")
     plan.add_text("https://example.com/facts", "Contacto ana@example.com; dato público 25 %")
-    plan.add_sources([
-        "https://usuario:clave@example.com/private",
-        "http://127.0.0.1/admin",
-        "https://example.com:8443/private",
-        "https://example.com/public",
-    ])
+    plan.add_sources(
+        [
+            "https://usuario:clave@example.com/private",
+            "http://127.0.0.1/admin",
+            "https://example.com:8443/private",
+            "https://example.com/public",
+        ]
+    )
     assert "ana@example.com" not in plan.data["texts"]["https://example.com/facts"]
     assert "https://usuario:clave@example.com/private" not in plan.data["sources"]
     assert "http://127.0.0.1/admin" not in plan.data["sources"]
@@ -285,8 +304,15 @@ def test_container_masks_existing_project_credentials_and_agent_state(tmp_path):
 
     masks = ws._protected_mounts(project, tmp_path / "mask")
     targets = {target for _, target in masks}
-    assert {"/work/.env", "/work/.npmrc", "/work/.ssh", "/work/.git/config",
-            "/work/.git/hooks", "/work/.freefall-browser", "/work/.freefall-backup"} <= targets
+    assert {
+        "/work/.env",
+        "/work/.npmrc",
+        "/work/.ssh",
+        "/work/.git/config",
+        "/work/.git/hooks",
+        "/work/.freefall-browser",
+        "/work/.freefall-backup",
+    } <= targets
     for source, _ in masks:
         if source.is_file():
             assert source.stat().st_size == 0
@@ -323,26 +349,32 @@ def test_container_masks_cloud_and_package_manager_credentials(tmp_path):
     assert {"/work/.config/gcloud", "/work/.cargo", "/work/.nuget", "/work/NuGet.Config"} <= targets
 
 
-@pytest.mark.parametrize("endpoint", [
-    "ws://127.0.0.1:9222/devtools/page/ABC123",
-    "ws://localhost:9222/devtools/page/ABC123",
-    "ws://[::1]:9222/devtools/page/ABC123",
-])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "ws://127.0.0.1:9222/devtools/page/ABC123",
+        "ws://localhost:9222/devtools/page/ABC123",
+        "ws://[::1]:9222/devtools/page/ABC123",
+    ],
+)
 def test_browser_accepts_only_own_loopback_devtools_endpoint(endpoint):
     assert Browser._validate_devtools_url(endpoint, 9222) == endpoint
 
 
-@pytest.mark.parametrize("endpoint", [
-    "wss://127.0.0.1:9222/devtools/page/ABC123",
-    "ws://example.com:9222/devtools/page/ABC123",
-    "ws://192.168.1.10:9222/devtools/page/ABC123",
-    "ws://127.0.0.1:9223/devtools/page/ABC123",
-    "ws://user:pass@127.0.0.1:9222/devtools/page/ABC123",
-    "ws://127.0.0.1:9222/devtools/browser/ABC123",
-    "ws://127.0.0.1:9222/devtools/page/ABC123?token=x",
-    "ws://127.0.0.1:9222/devtools/page/ABC123#fragment",
-    "not a URL",
-])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "wss://127.0.0.1:9222/devtools/page/ABC123",
+        "ws://example.com:9222/devtools/page/ABC123",
+        "ws://192.168.1.10:9222/devtools/page/ABC123",
+        "ws://127.0.0.1:9223/devtools/page/ABC123",
+        "ws://user:pass@127.0.0.1:9222/devtools/page/ABC123",
+        "ws://127.0.0.1:9222/devtools/browser/ABC123",
+        "ws://127.0.0.1:9222/devtools/page/ABC123?token=x",
+        "ws://127.0.0.1:9222/devtools/page/ABC123#fragment",
+        "not a URL",
+    ],
+)
 def test_browser_rejects_untrusted_devtools_endpoint(endpoint):
     with pytest.raises(ValueError, match="dirección DevTools no confiable"):
         Browser._validate_devtools_url(endpoint, 9222)

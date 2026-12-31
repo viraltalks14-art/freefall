@@ -45,7 +45,13 @@ def good() -> dict:
             d(PY, BRAIN, "pyth~1|python"),
         ],
         "Component": [
-            c(k, v) for k, v in (("cLaunch", "INSTALLFOLDER"), ("cBrain", "INSTALLFOLDER"), ("cLic", "INSTALLFOLDER"), ("cApp", "INSTALLFOLDER"))
+            c(k, v)
+            for k, v in (
+                ("cLaunch", "INSTALLFOLDER"),
+                ("cBrain", "INSTALLFOLDER"),
+                ("cLic", "INSTALLFOLDER"),
+                ("cApp", "INSTALLFOLDER"),
+            )
         ]
         + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY)],
         "File": [

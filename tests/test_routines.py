@@ -168,6 +168,7 @@ def send_plan():
 @pytest.mark.parametrize("legacy_answer", [True, False])
 def test_critical_send_is_blocked_without_confirmation_or_replanning(tmp_path, monkeypatch, legacy_answer):
     """Legacy yes/no input has no effect: a critical Send is blocked non-modally."""
+
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             await client.register(send_plan())
@@ -421,6 +422,7 @@ def test_coordinate_gestures_record_the_element_without_repeating_pixels(tmp_pat
 
 def test_a_routine_send_is_blocked_before_handoff_without_confirmation(tmp_path, monkeypatch):
     """A blocked critical Send is never replayed or handed off for a second send."""
+
     async def run():
         async with app(tmp_path, monkeypatch, mode="background") as client:
             planner = FakeProvider(script=['press #3\ndone "sent"\n'])

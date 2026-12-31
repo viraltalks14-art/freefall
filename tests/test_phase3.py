@@ -42,7 +42,9 @@ def test_new_goal_does_not_reuse_completed_steps(tmp_path):
 def test_browser_snapshot_redacts_sensitive_values(tmp_path):
     browser = Browser.__new__(Browser)
     browser.evaluate = lambda _script: {
-        "url": "https://example.test/", "title": "Formulario", "text": "",
+        "url": "https://example.test/",
+        "title": "Formulario",
+        "text": "",
         "elements": [
             {"ref": 1, "name": "Número de tarjeta", "type": "text", "value": "4111111111111111"},
             {"ref": 2, "name": "Correo electrónico", "type": "email", "value": "persona@example.test"},
@@ -57,7 +59,10 @@ def test_browser_snapshot_redacts_sensitive_values(tmp_path):
 def test_browser_submit_protects_forms_with_card_fields():
     browser = Browser.__new__(Browser)
     browser.evaluate = lambda _script: {
-        "type": "submit", "hints": "submit", "label": "Enviar", "formText": "https://example.test/pay",
+        "type": "submit",
+        "hints": "submit",
+        "label": "Enviar",
+        "formText": "https://example.test/pay",
         "formFields": ["text cardNumber", "submit send"],
     }
     assert browser._element(1)["secretForm"] is True
@@ -165,11 +170,13 @@ def test_agent_drives_browser_and_checks_report(tmp_path):
     from freefall.agent import Agent
 
     class Model:
-        turns = [[{"action": "browser", "op": "goto", "url": "https://a.es/"}],
-                 [{"action": "write_file", "path": "informes/r.md", "content": "Precio 99 € https://a.es/"}],
-                 [{"action": "write_file", "path": "informes/r.md", "content": "Precio 45 € https://a.es/"}],
-                 [{"action": "done", "summary": "ok"}],
-                 [{"action": "verdict", "status": "verified", "evidence": "informe"}]]
+        turns = [
+            [{"action": "browser", "op": "goto", "url": "https://a.es/"}],
+            [{"action": "write_file", "path": "informes/r.md", "content": "Precio 99 € https://a.es/"}],
+            [{"action": "write_file", "path": "informes/r.md", "content": "Precio 45 € https://a.es/"}],
+            [{"action": "done", "summary": "ok"}],
+            [{"action": "verdict", "status": "verified", "evidence": "informe"}],
+        ]
 
         async def stream(self, messages, images=()):
             yield "".join(json.dumps(a) for a in self.turns.pop(0))

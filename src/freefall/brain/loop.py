@@ -1519,8 +1519,14 @@ class Brain:
         if self._secure_focus and v.action != "deny" and not v.force and presses_focus(cmd):
             if command_element(cmd) is None:
                 return Verdict(
-                    "deny", SECURE_FOCUS_REASON, v.risk, v.decision_ms, v.backend,
-                    force=True, policy_block=True, critical=True,
+                    "deny",
+                    SECURE_FOCUS_REASON,
+                    v.risk,
+                    v.decision_ms,
+                    v.backend,
+                    force=True,
+                    policy_block=True,
+                    critical=True,
                 )
         return v
 
@@ -2044,9 +2050,7 @@ class Brain:
         if verdict.action == "confirm" and not self.cfg.dry_run:
             # V10 has no prompt: a confirm that survived the gate (a live
             # gate without a callback, or a brain test) is blocked.
-            decision = policy.decide_verdict(
-                verdict.action, verdict.reason, verdict.risk, uncertain=verdict.uncertain
-            )
+            decision = policy.decide_verdict(verdict.action, verdict.reason, verdict.risk, uncertain=verdict.uncertain)
             if decision.uncertain():
                 why = f"{verdict.reason} (no ejecutado: destino incierto)"
             elif decision.error():
@@ -2190,9 +2194,7 @@ class Brain:
                 "Do not retry typing there. Continue only with a different, non-sensitive target."
             )
             self._restore_gate(held, typed_state)
-            verdict = Verdict(
-                "deny", SECURE_FOCUS_REASON, force=True, policy_block=True, critical=True
-            )
+            verdict = Verdict("deny", SECURE_FOCUS_REASON, force=True, policy_block=True, critical=True)
             timing.extra["verdict"] = verdict.action
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):

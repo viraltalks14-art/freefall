@@ -227,6 +227,7 @@ def _as_command_arg(node, parents) -> bool:
         return isinstance(parents.get(parent), ast.Call)
     return False
 
+
 def test_the_guard_catches_an_installer_in_code_and_skips_hints():
     assert installer_uses('subprocess.run([sys.executable, "-m", "pip", "install", "x"])') == ["'pip'"]
     assert installer_uses('os.system("uv pip install x")') == ["'uv pip install x'"]

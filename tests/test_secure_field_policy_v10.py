@@ -31,4 +31,3 @@ def test_secure_focus_does_not_change_unrelated_non_focus_command():
 
     original = Verdict("allow", "routine")
     assert Brain._secure_focus_asks(brain, command, original) is original
-

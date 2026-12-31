@@ -125,7 +125,10 @@ def test_native_windows_executor_accepts_absolute_folders_without_container(tmp_
     external.mkdir()
     captured = {}
 
-    monkeypatch.setattr("freefall.workspace.shutil.which", lambda name: "powershell.exe" if name in {"pwsh", "powershell.exe", "powershell"} else None)
+    monkeypatch.setattr(
+        "freefall.workspace.shutil.which",
+        lambda name: "powershell.exe" if name in {"pwsh", "powershell.exe", "powershell"} else None,
+    )
 
     def fake_execute(args, name, timeout, active, cwd=None):
         captured.update(args=args, name=name, timeout=timeout, cwd=cwd)
@@ -163,7 +166,10 @@ def test_agent_local_run_uses_native_executor_without_container(tmp_path, monkey
     external = tmp_path / "outside"
     external.mkdir()
     captured = {}
-    monkeypatch.setattr("freefall.workspace.shutil.which", lambda name: "powershell.exe" if name in {"pwsh", "powershell.exe", "powershell"} else None)
+    monkeypatch.setattr(
+        "freefall.workspace.shutil.which",
+        lambda name: "powershell.exe" if name in {"pwsh", "powershell.exe", "powershell"} else None,
+    )
 
     def fake_execute(args, name, timeout, active, cwd=None):
         captured["args"], captured["cwd"] = args, cwd
@@ -179,10 +185,17 @@ def test_agent_local_run_uses_native_executor_without_container(tmp_path, monkey
         return {"ok": True}
 
     agent = Agent(Model(), window, workspace=ws, active=lambda: True)
-    outcome, result = asyncio.run(agent.local(
-        {"action": "run", "command": "Get-Volume | Select-Object DriveLetter, SizeRemaining", "folder": str(external)},
-        False, "investiga el almacenamiento de mi ordenador"
-    ))
+    outcome, result = asyncio.run(
+        agent.local(
+            {
+                "action": "run",
+                "command": "Get-Volume | Select-Object DriveLetter, SizeRemaining",
+                "folder": str(external),
+            },
+            False,
+            "investiga el almacenamiento de mi ordenador",
+        )
+    )
     assert outcome == policy.ALLOW
     assert "100 GB libres" in result
     assert captured["cwd"] == external

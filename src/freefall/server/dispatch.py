@@ -204,7 +204,7 @@ class WireGate(SafetyGate):
                 else:
                     name, tail = target, ""
                 cut = desc.rfind(" (")
-                inner = desc[cut + 2:-1] if cut >= 0 and desc.endswith(")") else ""
+                inner = desc[cut + 2 : -1] if cut >= 0 and desc.endswith(")") else ""
                 if inner and name.startswith(inner):
                     bracket = f"{desc[:cut]} ({name}){tail}"
                 elif inner:
@@ -879,11 +879,7 @@ class SessionBrain(Brain):
             )
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
-        table = (
-            await self.elements.wait_for(frame.seq, frame.width, frame.height)
-            if table and self.elements
-            else None
-        )
+        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if table and self.elements else None
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")

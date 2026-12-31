@@ -1663,7 +1663,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--runs-dir")
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument(
-        "--no-confirm", action="store_true", help="legacy compatibility flag; V10 blocks critical actions without an approval prompt"
+        "--no-confirm",
+        action="store_true",
+        help="legacy compatibility flag; V10 blocks critical actions without an approval prompt",
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)

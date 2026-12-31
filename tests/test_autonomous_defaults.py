@@ -5,7 +5,6 @@ import asyncio
 import brain_host
 from freefall.commands import parse_line
 from freefall.config import Config
-from freefall.decide.fake import FakeDecider
 from freefall.safety.gate import SafetyGate, Verdict
 
 

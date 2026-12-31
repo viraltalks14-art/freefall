@@ -45,7 +45,7 @@ class Memory:
             os.replace(self.path, self.path.with_name(f"{self.path.name}.corrupt-{time.time_ns()}"))
         except OSError:
             # Keep unreadable state intact rather than overwriting evidence.
-            raise ValueError("el archivo de memoria no se puede leer ni poner en cuarentena")
+            raise ValueError("el archivo de memoria no se puede leer ni poner en cuarentena") from None
         return {}
 
     def _save(self, data: dict) -> None:

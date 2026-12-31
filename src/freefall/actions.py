@@ -55,6 +55,7 @@ LOCAL_SPECS: dict[str, dict[str, Any]] = {
     # Long-running commands run in the background; the agent observes them
     # with job_status/job_output/job_wait and stops them with job_cancel.
     "job_start": {"required": {"command": "text"}, "optional": {"folder": "text", "seconds": "number", "name": "text"}},
+    "job_retry": {"required": {"id": "text"}, "optional": {"seconds": "number"}},
     "job_status": {"required": {"id": "text"}, "optional": {}},
     "job_output": {"required": {"id": "text"}, "optional": {"offset": "number"}},
     "job_wait": {"required": {"id": "text"}, "optional": {"seconds": "number"}},
@@ -134,6 +135,7 @@ def validate(action: Any) -> str | None:
         "browser": {"url": 4096, "value": 2000},
         "download": {"url": 4096, "path": 1024},
         "job_start": {"command": 16_000, "folder": 1024, "name": 60},
+        "job_retry": {"id": 40},
         "job_status": {"id": 40},
         "job_output": {"id": 40},
         "job_wait": {"id": 40},
@@ -196,7 +198,7 @@ def validate(action: Any) -> str | None:
         return "argumentos inválidos en plan: plan demasiado largo"
     if kind == "download" and len(action["url"]) > 4096:
         return "argumentos inválidos en download: URL demasiado larga"
-    if kind in ("job_status", "job_output", "job_wait", "job_cancel"):
+    if kind in ("job_status", "job_output", "job_wait", "job_cancel", "job_retry"):
         if not re.fullmatch(r"[A-Za-z0-9_-]{2,40}", action["id"]):
             return f"argumentos inválidos en {kind}: id de trabajo no válido"
     if kind == "job_start" and "seconds" in action and action["seconds"] is not None:
@@ -205,6 +207,9 @@ def validate(action: Any) -> str | None:
     if kind == "job_wait" and "seconds" in action and action["seconds"] is not None:
         if not 1 <= action["seconds"] <= 60:
             return "argumentos inválidos en job_wait: seconds debe estar entre 1 y 60"
+    if kind == "job_retry" and "seconds" in action and action["seconds"] is not None:
+        if not 1 <= action["seconds"] <= 3600:
+            return "argumentos inválidos en job_retry: seconds debe estar entre 1 y 3600"
     if kind == "job_output" and "offset" in action and action["offset"] is not None:
         if int(action["offset"]) != action["offset"] or not 0 <= action["offset"] <= 2_000_000_000:
             return "argumentos inválidos en job_output: offset debe ser un entero no negativo"

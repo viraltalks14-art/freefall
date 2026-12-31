@@ -91,7 +91,6 @@ def cli_brain(front, *, switch_to=TERMINAL, answer=True, risk=4, click_brings=No
     user's terminal (`switch_to`) is frontmost after the answer. No callback
     or prompt is simulated; `sink.prompts` stays empty because V10.1 asks
     nothing."""
-    answers = list(answer) if isinstance(answer, (list, tuple)) else None
     prompts: list[tuple[str, str]] = []
     brain, gate, sink, ks = build(risk=0, confirm=None)
     if risk:
@@ -323,6 +322,7 @@ def test_yes_is_refused_when_the_app_in_front_changed_before_the_ask():
 # ------------------------------------------------ no clean adoption in V10.1
 class ScriptFront(FakeFront):
     """`script`: the next reads, in order; then the last front app stays."""
+
     script: list = []
 
     def front_pid(self):
@@ -754,9 +754,11 @@ def test_a_full_cli_run_types_into_the_target_or_nothing(monkeypatch, ok):
         return True
 
     asked = []
+
     async def never(cmd, verdict):
         asked.append(cmd.verb)
         return True
+
     brain.gate.live = True
     brain.gate.confirm = never
     brain.front_app = front

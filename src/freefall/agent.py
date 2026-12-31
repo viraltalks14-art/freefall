@@ -241,7 +241,9 @@ class Agent:
         brief = {key: value for key, value in action.items() if key in JOURNAL_KEYS}
         return json.dumps(brief, ensure_ascii=False, sort_keys=True)[:300]
 
-    def note_action(self, action: dict, outcome: str, detail: str, *, evidence: bool = False) -> None:
+    def note_action(
+        self, action: dict, outcome: str, detail: str, *, evidence: bool = False, phase: str = "executed"
+    ) -> None:
         call_id = action.get("_tool_call_id")
         if isinstance(call_id, str) and call_id:
             self._native_results[call_id] = detail or outcome
@@ -252,6 +254,7 @@ class Agent:
                 outcome,
                 detail,
                 evidence=evidence,
+                phase=phase,
             )
         except (OSError, ValueError):
             pass  # the journal must never break the task
@@ -542,6 +545,13 @@ class Agent:
 
     async def local(self, a: dict, tainted: bool, task: str = "") -> tuple[str, str]:
         """Project files, commands and memory. Returns (policy outcome or "fail", text)."""
+        if a.get("action") == "job_retry":
+            # The model supplies only the id. Hydrate the stored command so the
+            # same shell-risk policy that protects job_start sees the text.
+            try:
+                a = {**a, "command": self.jobs.command_for(a["id"])}
+            except ValueError as e:
+                return "fail", str(e)
         decision = policy.decide_local(
             a,
             tainted,
@@ -609,6 +619,12 @@ class Agent:
                     f"trabajo {job.id} iniciado en segundo plano: {(job.name or job.command)[:120]}. "
                     f"Límite {job.limit}s. Consúltalo con job_status {job.id} o espera con job_wait."
                 )
+            if kind == "job_retry":
+                job = self.jobs.retry(a["id"], a.get("seconds"))
+                return True, (
+                    f"trabajo {job.id} reintenta {job.parent_id} (intento {job.attempt}); "
+                    f"consulta su progreso con job_status {job.id}."
+                )
             if kind == "job_status":
                 return True, self.jobs.status(a["id"])
             if kind == "job_output":
@@ -641,7 +657,7 @@ class Agent:
             # Tool failures are observations for the next turn, never fatal:
             # the model can read the real error and choose another method.
             return "fail", f"{type(e).__name__}: {str(e)[:400]}"
-        if ok and kind == "job_start":
+        if ok and kind in ("job_start", "job_retry"):
             await self.notify("progress", text, a)
         elif ok and kind == "job_cancel":
             await self.notify("progress", text, a)
@@ -791,6 +807,8 @@ class Agent:
         evidence = str(verdict.get("evidence") or "").strip()
         status = verdict.get("status")
         if status == "verified" and evidence:
+            with contextlib.suppress(OSError, ValueError):
+                self.journal.record("objective", "verify", "verified", evidence, evidence=True, phase="verified")
             return "verified", evidence
         if status == "failed":
             return "failed", evidence or "No se pudo comprobar el resultado."
@@ -867,7 +885,7 @@ class Agent:
                             # never executed and never sent to the web.
                             await self.notify("error", f"Error técnico: {problem}", a)
                             log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> ERROR TÉCNICO {problem}")
-                            self.note_action(a, "ERROR TÉCNICO", problem)
+                            self.note_action(a, "ERROR TÉCNICO", problem, phase="failed")
                             bad = problem
                             continue
                         job = await self.research(a, task, tainted)
@@ -907,7 +925,7 @@ class Agent:
                             return "Completado parcialmente", f"Quedan pasos pendientes: {', '.join(open_steps)}"
                         verdict, evidence = await self.verify_objective(task, started, log)
                         if verdict == "verified":
-                            self.note_action(a, "ok", evidence, evidence=True)
+                            self.note_action(a, "ok", evidence, evidence=True, phase="verified")
                             return "Completado y verificado", evidence
                         rejected += 1
                         self.note_action(a, "rechazado", evidence)
@@ -959,6 +977,9 @@ class Agent:
                             label,
                             text,
                             evidence=outcome == policy.ALLOW and kind not in ("plan", "remember", "forget", *MONITOR),
+                            phase="blocked"
+                            if outcome == policy.BLOCK
+                            else ("failed" if outcome != policy.ALLOW else "executed"),
                         )
                         if outcome == policy.BLOCK:
                             blocked_reason = text
@@ -969,7 +990,7 @@ class Agent:
                         ran_turn = True
                         if kind not in ("plan", "step", "remember", "forget", *MONITOR):
                             unrecovered = ""
-                        if kind not in ("plan", "step", "remember", "forget", "job_start", *MONITOR):
+                        if kind not in ("plan", "step", "remember", "forget", "job_start", "job_retry", *MONITOR):
                             self.worked = True
                         meaningful = meaningful or kind not in MONITOR
                         if kind == "write_file":
@@ -980,6 +1001,7 @@ class Agent:
                             "write_file",
                             "run",
                             "job_start",
+                            "job_retry",
                             "clean_generated",
                             "clean_temp",
                             "remember",
@@ -1005,6 +1027,7 @@ class Agent:
                                 "clean_temp",
                                 "recall",
                                 "job_start",
+                                "job_retry",
                                 "job_cancel",
                                 *MONITOR,
                             )
@@ -1030,7 +1053,7 @@ class Agent:
                         # batch moves on to other safe steps when there are any.
                         blocked_reason = info
                         log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> BLOQUEADO {clip(info, 1200)}")
-                        self.note_action(a, "BLOQUEADO", info)
+                        self.note_action(a, "BLOQUEADO", info, phase="blocked")
                         if result.get("uncertain"):
                             break
                         continue
@@ -1040,7 +1063,13 @@ class Agent:
                     meaningful = meaningful or bool(result.get("ok"))
                     label = "ok" if result.get("ok") else "FALLO"
                     log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> {label} {clip(info, 1200)}")
-                    self.note_action(a, label, info, evidence=bool(result.get("ok")))
+                    self.note_action(
+                        a,
+                        label,
+                        info,
+                        evidence=bool(result.get("ok")),
+                        phase="executed" if result.get("ok") else "failed",
+                    )
                     if result.get("ok"):
                         unrecovered = ""
                     else:

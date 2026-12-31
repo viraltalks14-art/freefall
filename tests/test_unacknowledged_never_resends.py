@@ -18,7 +18,6 @@ Offline: a fake session, a synthetic frame, `s.request` stubbed. No client.
 
 import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest

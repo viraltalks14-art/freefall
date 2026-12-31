@@ -22,7 +22,7 @@ import pytest
 from freefall.act.executor import Executor, ExecResult
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig
-from freefall.brain.loop import ANSWER_GRACE_S, RETURN_KEYCODES, ActionTiming
+from freefall.brain.loop import RETURN_KEYCODES, ActionTiming
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.commands import parse_line
@@ -213,6 +213,7 @@ def test_the_let_go_after_a_stop_still_runs():
 def answer_with(holder, *reasons, stop=False):
     """A gate hook that delivers user input while the line is being checked.
     V10.1 has no terminal confirmation: user input is always a takeover."""
+
     def hook(kw):
         for reason in reasons:
             if stop:
@@ -220,6 +221,7 @@ def answer_with(holder, *reasons, stop=False):
             else:
                 holder["brain"].interrupt(reason)
         return None
+
     return hook
 
 
@@ -294,7 +296,6 @@ def test_a_key_pressed_before_the_prompt_opened_is_a_takeover_even_while_it_is_o
 
 
 def test_keys_while_the_prompt_is_open_are_the_answer_whatever_they_are():
-    holder = {}
     keys = [("user key_down", 16), ("user key_down", 0), ("user key_down", 36)]
     brain, gate, sink, ks = build()
 

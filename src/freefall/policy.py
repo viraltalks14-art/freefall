@@ -109,11 +109,11 @@ def decide_local(
     if problem:
         return Decision(ERROR, problem)
     kind = action["action"]
-    if tainted and kind in ("run", "job_start", "clean_generated", "clean_temp", "remember", "forget"):
+    if tainted and kind in ("run", "job_start", "job_retry", "clean_generated", "clean_temp", "remember", "forget"):
         return Decision(BLOCK, "había contenido hostil en esta tarea")
-    if kind in ("run", "job_start") and not run_allowed:
+    if kind in ("run", "job_start", "job_retry") and not run_allowed:
         return Decision(ERROR, "no hay un ejecutor disponible en esta instalación")
-    if kind in ("run", "job_start") and native_execution:
+    if kind in ("run", "job_start", "job_retry") and native_execution:
         shell_result = risk.classify_shell_command(action.get("command", ""), task, trusted=trusted, tainted=tainted)
         if shell_result.level == HIGH:
             return Decision(BLOCK, shell_result.reason, shell_result.level)

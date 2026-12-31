@@ -541,3 +541,92 @@ def test_a_job_with_nonfinite_or_invalid_state_is_ignored(tmp_path):
     assert "jnan" not in runner.list()
     text = runner.status("jbool")
     assert "código" not in text and "salida: 0 bytes" in text
+
+
+def test_a_failed_job_can_be_retried_with_attempt_lineage(base):
+    ws, _ = base
+    ws.write_file(
+        "p/flaky.py",
+        "import pathlib, sys\n"
+        "mark = pathlib.Path('count.txt')\n"
+        "n = int(mark.read_text()) + 1 if mark.exists() else 1\n"
+        "mark.write_text(str(n))\n"
+        "print('intento', n, flush=True)\n"
+        "sys.exit(3 if n == 1 else 0)\n",
+    )
+    runner = JobRunner(ws, None, poll=0.01)
+    first = runner.start("python flaky.py", "p", 10, "flaky")
+    assert runner.wait(first.id, 5)
+    assert first.status == "failed"
+    second = runner.retry(first.id)
+    assert second.attempt == 2 and second.parent_id == first.id
+    assert runner.wait(second.id, 5)
+    assert second.status == "done" and "intento 2" in second.output
+    assert "intento 2" in runner.status(second.id)
+    with pytest.raises(ValueError, match="no se puede reintentar"):
+        runner.retry(second.id)
+
+
+def test_retry_is_bounded_and_requires_an_interrupted_or_failed_job():
+    runner = JobRunner(None, None)
+    done = Job(id="jdone", command="x", folder=".", status="done")
+    running = Job(id="jrun", command="x", folder=".", status="running")
+    runner._jobs = {done.id: done, running.id: running}
+    with pytest.raises(ValueError, match="no se puede reintentar"):
+        runner.retry(done.id)
+    with pytest.raises(ValueError, match="no se puede reintentar"):
+        runner.retry(running.id)
+    exhausted = Job(id="jmax", command="x", folder=".", status="failed", attempt=3)
+    runner._jobs[exhausted.id] = exhausted
+    with pytest.raises(ValueError, match="alcanzó 3 intentos"):
+        runner.retry(exhausted.id)
+
+
+def test_job_events_and_last_output_survive_a_restart(tmp_path, base):
+    ws, _ = base
+    path = tmp_path / "jobs.json"
+    runner = JobRunner(ws, path, poll=0.01)
+    job = runner.start("python s.py", "p", 10, "prueba")
+    assert runner.wait(job.id, 5)
+    saved = json.loads(path.read_text())["jobs"][0]
+    assert saved["attempt"] == 1 and saved["last_output_at"] > 0
+    assert any(event["kind"] == "done" for event in saved["events"])
+    restarted = JobRunner(ws, path, poll=0.01)
+    assert any(event["kind"] == "done" for event in restarted._get(job.id).events)
+    assert "última salida" in restarted.status(job.id)
+
+
+def test_job_retry_is_a_local_tool_and_keeps_shell_policy():
+    assert validate({"action": "job_retry", "id": "j1"}) is None
+    assert validate({"action": "job_retry", "id": "../x"})
+    assert validate({"action": "job_retry", "id": "j1", "seconds": 0})
+    assert validate({"action": "job_retry", "id": "j1", "seconds": 3601})
+    allowed = {"action": "job_retry", "id": "j1", "command": "Get-Process"}
+    assert (
+        policy.decide_local(allowed, run_allowed=True, native_execution=True, task="mira los procesos").outcome
+        == policy.ALLOW
+    )
+    critical = {"action": "job_retry", "id": "j1", "command": r"Remove-Item C:\Windows\System32\x.dll -Force"}
+    assert (
+        policy.decide_local(critical, run_allowed=True, native_execution=True, task="limpia el disco").outcome
+        == policy.BLOCK
+    )
+
+
+def test_the_agent_retries_a_failed_job_with_its_stored_command(base):
+    ws, _ = base
+    agent = agent_for(Model([]), ws)
+    job = agent.jobs.start("python s.py", "p", 10, "prueba")
+    assert agent.jobs.wait(job.id, 5)
+    assert job.status == "done"
+    # A finished job is not retryable; the tool reports the real reason.
+    outcome, text = asyncio.run(agent.local({"action": "job_retry", "id": job.id}, False, "reintenta"))
+    assert outcome == "fail" and "no se puede reintentar" in text
+    failed = agent.jobs.start("python missing.py", "p", 10, "roto")
+    assert agent.jobs.wait(failed.id, 5)
+    assert failed.status == "failed"
+    outcome, text = asyncio.run(agent.local({"action": "job_retry", "id": failed.id}, False, "reintenta"))
+    assert outcome == policy.ALLOW and "intento 2" in text
+    retried = next(item for item in agent.jobs._jobs.values() if item.parent_id == failed.id)
+    assert agent.jobs.wait(retried.id, 5)
+    assert retried.status == "failed"

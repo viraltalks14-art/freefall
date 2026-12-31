@@ -26,6 +26,7 @@ MAX_OBJECTIVE = 1000
 MAX_ACTION, MAX_DETAIL, MAX_SUMMARY = 300, 1200, 2000
 MAX_RECORDS, MAX_PREVIOUS_RECORDS = 240, 20
 STATUSES = {"idle", "active", "completed", "partial", "failed", "stopped", "interrupted"}
+PHASES = {"attempted", "executed", "verified", "failed", "blocked"}
 
 
 def _now() -> str:
@@ -109,6 +110,9 @@ class Journal:
                     "outcome": _clean(item.get("outcome"), 40),
                     "detail": _clean(item.get("detail"), MAX_DETAIL),
                     "evidence": bool(item.get("evidence")),
+                    "phase": _clean(item.get("phase"), 20)
+                    if item.get("phase") in PHASES
+                    else ("verified" if item.get("evidence") else "executed"),
                 }
             )
         previous = raw.get("previous")
@@ -198,6 +202,7 @@ class Journal:
         detail: str = "",
         *,
         evidence: bool = False,
+        phase: str = "executed",
     ) -> None:
         with self._lock:
             if self.data.get("status") != "active":
@@ -211,6 +216,7 @@ class Journal:
                     "outcome": _clean(outcome, 40),
                     "detail": _clean(detail, MAX_DETAIL),
                     "evidence": bool(evidence),
+                    "phase": phase if phase in PHASES else "executed",
                 }
             )
             self.data["records"] = records[-MAX_RECORDS:]
@@ -265,7 +271,8 @@ class Journal:
             lines = [head, "ACTIVIDAD:"]
             for row in records:
                 mark = " [PRUEBA]" if row.get("evidence") else ""
-                lines.append(f"[{row.get('outcome')}] {row.get('action')}{mark}: {row.get('detail')}")
+                phase = row.get("phase", "executed")
+                lines.append(f"[{phase}/{row.get('outcome')}] {row.get('action')}{mark}: {row.get('detail')}")
             return "\n".join(lines)
 
     def save(self) -> None:

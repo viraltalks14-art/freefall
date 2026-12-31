@@ -57,6 +57,7 @@ DESCRIPTIONS: dict[str, str] = {
     "browser": "Drive the controlled browser: goto, snapshot, fill, select, click or close.",
     "download": "Download a public URL into Freefall Projects.",
     "job_start": "Start a long-running command in the background.",
+    "job_retry": "Start a fresh attempt of an interrupted, failed or timed-out background job.",
     "job_status": "Inspect one background job.",
     "job_output": "Read new output from a background job.",
     "job_wait": "Wait up to 60 seconds for a background job.",

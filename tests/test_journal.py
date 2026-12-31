@@ -109,3 +109,20 @@ def test_agent_records_actions_and_closes_the_journal(tmp_path):
     assert journal.data["status"] == "completed"
     assert journal.data["objective"] == "recuerda el estado"
     assert any('"action": "list_files"' in row["action"] for row in journal.data["records"])
+
+
+def test_journal_keeps_attempted_executed_and_verified_evidence_separate(tmp_path):
+    path = tmp_path / "journal.json"
+    journal = Journal(path)
+    journal.begin("libera espacio", "task-1")
+    journal.record("tool", '{"action": "run"}', "intentado", "voy a medir", phase="attempted")
+    journal.record("tool", '{"action": "run"}', "ok", "se liberaron 2 GB", phase="executed")
+    journal.record("objective", "verify", "verified", "2 GB libres confirmados", evidence=True, phase="verified")
+    journal.finish("completed", "2 GB liberados")
+
+    loaded = Journal(path)
+    phases = [row["phase"] for row in loaded.data["records"]]
+    assert phases == ["attempted", "executed", "verified"]
+    assert "[attempted/intentado]" in loaded.render()
+    assert "[verified/verified]" in loaded.render()
+    assert "2 GB libres confirmados" in loaded.evidence()

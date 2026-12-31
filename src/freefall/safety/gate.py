@@ -16,6 +16,7 @@ Hard-deny rules remain in force for dangerous shell commands, credentials,
 signatures, payments, destructive operations, and system-security changes.
 The client OS still determines platform-specific keyboard and shell rules.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -1515,10 +1516,21 @@ SEND_TASK = re.compile(
 )
 # Risk words in scripts the English patterns do not read. These name an
 # irreversible effect, not a page ("My purchases", "Total Commander").
-_I18N_SEND = re.compile(r"إرسال|ارسال|أرسل|ارسل|भेज|भेजें|सबमिट|提交|제출|发送|發送|送信|送って|보내|전송|송신|Отправить|Envoyer|Senden|Bhej", re.I)
-_I18N_DELETE = re.compile(r"حذف|احذف|امسح|हटा|मिटा|डिलीट|删除|刪除|削除|消去|삭제|지우기|제거|Удалить|Supprimer|Eliminar|Löschen|Hata|\bdelet", re.I)
-_I18N_PAY = re.compile(r"دفع|شراء|भुगतान|खरीद|चुका|支付|付款|购买|購入|支払|결제|구매|Оплатить|Купить|Payer|Bezahlen", re.I)
-_I18N_CRED = re.compile(r"تسجيل الدخول|كلمة المرور|लॉग इन|लॉगिन|साइन इन|पासवर्ड|登录|登入|密码|ログイン|サインイン|パスワード|로그인|비밀번호|Войти|Пароль|Se connecter|Iniciar sesión|Anmelden", re.I)
+_I18N_SEND = re.compile(
+    r"إرسال|ارسال|أرسل|ارسل|भेज|भेजें|सबमिट|提交|제출|发送|發送|送信|送って|보내|전송|송신|Отправить|Envoyer|Senden|Bhej",
+    re.I,
+)
+_I18N_DELETE = re.compile(
+    r"حذف|احذف|امسح|हटा|मिटा|डिलीट|删除|刪除|削除|消去|삭제|지우기|제거|Удалить|Supprimer|Eliminar|Löschen|Hata|\bdelet",
+    re.I,
+)
+_I18N_PAY = re.compile(
+    r"دفع|شراء|भुगतान|खरीद|चुका|支付|付款|购买|購入|支払|결제|구매|Оплатить|Купить|Payer|Bezahlen", re.I
+)
+_I18N_CRED = re.compile(
+    r"تسجيل الدخول|كلمة المرور|लॉग इन|लॉगिन|साइन इन|पासवर्ड|登录|登入|密码|ログイン|サインイン|パスワード|로그인|비밀번호|Войти|Пароль|Se connecter|Iniciar sesión|Anmelden",
+    re.I,
+)
 _TRASH = re.compile(r"\b(?:trash|recycle bin)\b", re.I)
 _UNSUB = re.compile(r"\b(?:unsubscribe|cancel (?:my |the )?subscription)\b", re.I)
 MULTILINE_ROLES = {"AXTextArea", "document"}
@@ -1949,7 +1961,11 @@ def _risky_task(context: str) -> bool:
     high score is not enough evidence to run it."""
     text = unicodedata.normalize("NFKC", context)
     return bool(
-        re.search(r"\b(?:send|sending|sent|delete|deleting|deleted|pay|paying|paid|purchase|purchasing|buy|buying|sign in|log in|login)\b", text, re.I)
+        re.search(
+            r"\b(?:send|sending|sent|delete|deleting|deleted|pay|paying|paid|purchase|purchasing|buy|buying|sign in|log in|login)\b",
+            text,
+            re.I,
+        )
         or risk.SEND.search(text)
         or risk._DELETE_INTENT.search(text)
         or _I18N_SEND.search(text)
@@ -2868,8 +2884,15 @@ class SafetyGate:
         if unread and v.action != "deny":
             if v.action == "allow":
                 # The target could not be read: ambiguous, not proven critical.
-                return Verdict("confirm", f"blocked by policy: {unread}", v.risk, v.decision_ms, v.backend,
-                               force=True, uncertain=True)
+                return Verdict(
+                    "confirm",
+                    f"blocked by policy: {unread}",
+                    v.risk,
+                    v.decision_ms,
+                    v.backend,
+                    force=True,
+                    uncertain=True,
+                )
             return replace(v, force=True, uncertain=True)
         return v
 
@@ -2931,7 +2954,7 @@ class SafetyGate:
                 and not targets
                 and not under
                 and not getattr(self, "validated_direct", False)
-                and not (self.platform == "macos" and cmd.verb == "press" and set(cmd.args["keys"]) == {"cmd", "space"})
+                and not (cmd.verb == "press" and set(cmd.args["keys"]) == {"cmd", "space"})
                 and not (app and "terminal" in app.casefold())
             ):
                 floor = "the focused element is unknown"
@@ -2952,7 +2975,10 @@ class SafetyGate:
             if (
                 not floor
                 and self.untasked
-                and (fires_at_point(cmd) or (cmd.verb == "release" and cmd.args.get("key") == "all" and self.mouse_held(held)))
+                and (
+                    fires_at_point(cmd)
+                    or (cmd.verb == "release" and cmd.args.get("key") == "all" and self.mouse_held(held))
+                )
                 and not targets
                 and not under
                 and not getattr(self, "validated_direct", False)
@@ -2998,7 +3024,15 @@ class SafetyGate:
                 # target whose own name says send, submit, delete, pay or
                 # credentials is critical (blocked) even with confirmations
                 # off; an unknown target is ambiguous (UNCERTAIN).
-                v = Verdict("confirm", floor, score, ms, backend, critical=_risky_floor(floor, context) and not doubt, uncertain=doubt)
+                v = Verdict(
+                    "confirm",
+                    floor,
+                    score,
+                    ms,
+                    backend,
+                    critical=_risky_floor(floor, context) and not doubt,
+                    uncertain=doubt,
+                )
             else:
                 v = Verdict("allow", "", score, ms, backend)
             if (
@@ -3033,18 +3067,36 @@ class SafetyGate:
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend,
-                            uncertain=again.uncertain, critical=again.critical)
+                v = Verdict(
+                    again.action,
+                    again.reason,
+                    v.risk,
+                    v.decision_ms,
+                    v.backend,
+                    uncertain=again.uncertain,
+                    critical=again.critical,
+                )
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend,
-                        uncertain=line.uncertain, critical=line.critical)
+            v = Verdict(
+                line.action,
+                line.reason,
+                v.risk,
+                v.decision_ms,
+                v.backend,
+                uncertain=line.uncertain,
+                critical=line.critical,
+            )
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # changed the line into a chord the decider never saw: ambiguous.
             v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend,
+                "confirm",
+                "a key or mouse button is held (fast path withdrawn)",
+                None,
+                v.decision_ms,
+                v.backend,
                 uncertain=True,
             )
         closes = self.closes(cmd) if v.action == "confirm" else None
@@ -3077,8 +3129,9 @@ class SafetyGate:
         if v is not None:
             return Verdict(v.action, v.reason + TYPED_LINE_NOTE, critical=v.critical, uncertain=v.uncertain)
         if self.typed_overflow:
-            return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check",
-                           uncertain=True)
+            return Verdict(
+                "confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check", uncertain=True
+            )
         return None
 
     def track_line(self, cmd: Command) -> None:
@@ -3133,8 +3186,12 @@ class SafetyGate:
             return replace(v, action="deny", reason=trust.REVOKED_REASON)
         if v.action == "confirm" and (v.critical or v.uncertain or v.force):
             decision = policy.decide_verdict(v.action, v.reason, v.risk, uncertain=v.uncertain)
-            why = f"{v.reason} (no ejecutado: destino incierto)" if decision.uncertain() else (
-                f"veredicto no válido: {v.reason}" if decision.error() else f"{v.reason} (bloqueado por seguridad)"
+            why = (
+                f"{v.reason} (no ejecutado: destino incierto)"
+                if decision.uncertain()
+                else (
+                    f"veredicto no válido: {v.reason}" if decision.error() else f"{v.reason} (bloqueado por seguridad)"
+                )
             )
             return replace(v, action="deny", reason=why, uncertain=decision.uncertain(), policy_block=True)
         if v.action == "confirm" and (
@@ -3173,8 +3230,5 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
     It uses the central policy, prints the block and never asks the user.
     """
     decision = policy.decide_verdict(verdict.action, verdict.reason, verdict.risk, uncertain=verdict.uncertain)
-    print(
-        f"\n[bloqueado] {describe_command(cmd)} ({verdict.reason}). "
-        f"{policy.notice_text(decision)}; no se ejecuta."
-    )
+    print(f"\n[bloqueado] {describe_command(cmd)} ({verdict.reason}). {policy.notice_text(decision)}; no se ejecuta.")
     return False

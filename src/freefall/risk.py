@@ -101,7 +101,7 @@ _POWERSHELL_READONLY = {
     "measure-object", "select-object", "sort-object", "group-object", "where-object", "format-table",
     "format-list", "out-string", "compare-object", "get-hotfix", "get-eventlog",
     "get-winevent", "get-counter", "get-disk", "get-partition", "get-physicaldisk",
-    "get-netadapter", "get-netipconfiguration", "get-volume", "get-scheduledtask",
+    "get-netadapter", "get-netipconfiguration", "get-scheduledtask",
 }
 _POWERSHELL_ALIASES = {
     "gci": "get-childitem", "gi": "get-item", "gp": "get-itemproperty",

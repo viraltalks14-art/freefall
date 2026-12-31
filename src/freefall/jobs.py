@@ -56,6 +56,7 @@ DEFAULT_SECONDS = 1_800
 PROGRESS_EVERY = 30.0
 STALL_SECONDS = 300.0
 MAX_NAME = 60
+MAX_ATTEMPTS = 3
 MAX_COMMAND = 16_000
 MAX_FOLDER = 1_024
 
@@ -88,6 +89,10 @@ class Job:
     deadline: float = 0.0
     killing: bool = False
     task_id: str = ""
+    attempt: int = 1
+    parent_id: str = ""
+    last_output_at: float = 0.0
+    events: list[dict] = field(default_factory=list)
 
     @property
     def output(self) -> str:
@@ -143,6 +148,10 @@ class Job:
             "output": _mask(self.output[-PERSIST_OUTPUT:]),
             "limit": self.limit,
             "task_id": self.task_id,
+            "attempt": self.attempt,
+            "parent_id": self.parent_id,
+            "last_output_at": self.last_output_at,
+            "events": self.events[-50:],
         }
 
 
@@ -235,9 +244,28 @@ class JobRunner:
             task_id=str(item.get("task_id") or "")[:40]
             if isinstance(item.get("task_id"), str) and _valid_id(item.get("task_id"))
             else "",
+            attempt=min(max(number(item.get("attempt"), 1), 1), MAX_ATTEMPTS),
+            parent_id=str(item.get("parent_id") or "")[:40]
+            if isinstance(item.get("parent_id"), str) and _valid_id(item.get("parent_id"))
+            else "",
+            last_output_at=float(item.get("last_output_at") or 0.0)
+            if isinstance(item.get("last_output_at"), (int, float))
+            and not isinstance(item.get("last_output_at"), bool)
+            and math.isfinite(float(item.get("last_output_at") or 0.0))
+            else 0.0,
         )
         output = item.get("output")
         job.body = _mask(output)[-KEEP_TAIL:] if isinstance(output, str) else ""
+        events = item.get("events")
+        if isinstance(events, list):
+            for event in events[-50:]:
+                if not isinstance(event, dict):
+                    continue
+                kind, text = event.get("kind"), event.get("text")
+                if isinstance(kind, str) and isinstance(text, str):
+                    job.events.append({"kind": kind[:40], "text": _mask(text)[:600], "at": event.get("at", "")})
+        if job.last_output_at > now or job.last_output_at < job.started:
+            job.last_output_at = 0.0
         job.output_bytes = max(job.output_bytes, len(job.body))
         ended = item.get("ended")
         if isinstance(ended, (int, float)) and not isinstance(ended, bool):
@@ -275,12 +303,23 @@ class JobRunner:
         return sorted(self._jobs.values(), key=lambda job: job.started)
 
     def _event(self, kind: str, job: Job, text: str) -> None:
-        self._events.append({"kind": kind, "id": job.id, "text": text, "task_id": job.task_id, "status": job.status})
+        event = {"kind": kind, "id": job.id, "text": text, "task_id": job.task_id, "status": job.status}
+        self._events.append(event)
         self._events = self._events[-50:]
+        job.events.append({"kind": kind[:40], "text": _mask(text)[:600], "at": time.time()})
+        job.events = job.events[-50:]
 
     # ---- start -----------------------------------------------------------
     def start(
-        self, command: str, folder: str = ".", seconds: float | None = None, name: str = "", *, task_id: str = ""
+        self,
+        command: str,
+        folder: str = ".",
+        seconds: float | None = None,
+        name: str = "",
+        *,
+        task_id: str = "",
+        attempt: int = 1,
+        parent_id: str = "",
     ) -> Job:
         if not isinstance(command, str) or not command.strip() or len(command) > MAX_COMMAND:
             raise ValueError("comando vacío, inválido o demasiado largo")
@@ -292,6 +331,10 @@ class JobRunner:
             raise ValueError("carpeta inválida")
         if not isinstance(task_id, str) or (task_id and not _valid_id(task_id)):
             task_id = ""
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or not 1 <= attempt <= MAX_ATTEMPTS:
+            raise ValueError(f"attempt debe estar entre 1 y {MAX_ATTEMPTS}")
+        if not isinstance(parent_id, str) or (parent_id and not _valid_id(parent_id)):
+            parent_id = ""
         name = _mask(str(name or "")[:MAX_NAME])
         with self._lock:
             self._prune_locked()
@@ -307,6 +350,8 @@ class JobRunner:
             pid=getattr(spawned.proc, "pid", None),
             deadline=time.monotonic() + float(seconds),
             task_id=task_id,
+            attempt=attempt,
+            parent_id=parent_id,
         )
         try:
             with self._lock:
@@ -326,6 +371,39 @@ class JobRunner:
             target=self._watch, args=(job, spawned), name=f"freefall-job-watch-{job.id}", daemon=True
         ).start()
         return job
+
+    def command_for(self, job_id: str) -> str:
+        """The stored command, used to classify a retry before it starts."""
+        return self._get(job_id).command
+
+    def retry(self, job_id: str, seconds: float | None = None) -> Job:
+        """Start a fresh attempt of an interrupted, failed or timed-out job.
+
+        A process cannot be reattached, so this is a new supervised process
+        with the same command and folder. The new job records its parent and
+        attempt number; callers still inspect the result before claiming the
+        original objective was achieved.
+        """
+        job = self._get(job_id)
+        if job.status not in (FAILED, TIMEOUT, INTERRUPTED):
+            raise ValueError(f"el trabajo {job.id} no se puede reintentar ({job.status})")
+        if job.attempt >= MAX_ATTEMPTS:
+            raise ValueError(f"el trabajo {job.id} ya alcanzó {MAX_ATTEMPTS} intentos")
+        if seconds is None:
+            seconds = job.limit
+        new = self.start(
+            job.command,
+            job.folder,
+            seconds,
+            job.name,
+            task_id=job.task_id,
+            attempt=job.attempt + 1,
+            parent_id=job.id,
+        )
+        with self._lock:
+            self._event("retried", new, f"Trabajo {new.id} reintenta {job.id} (intento {new.attempt})")
+            self._save_locked()
+        return new
 
     def _prune_locked(self) -> None:
         finished = [job for job in self._ordered() if job.status in TERMINAL]
@@ -349,6 +427,7 @@ class JobRunner:
                     if len(job.body) > MAX_OUTPUT:
                         job.head, job.body = job.body[:KEEP_HEAD], job.body[-KEEP_TAIL:]
                         job.truncated = True
+                job.last_output_at = time.time()
                 if job.output_bytes > MAX_OUTPUT * 10:
                     self._overflow.add(job.id)
 
@@ -528,6 +607,12 @@ class JobRunner:
                 f"límite: {job.limit}s",
                 f"salida: {job.output_bytes} bytes",
             ]
+            if job.attempt > 1 or job.parent_id:
+                lines.append(
+                    f"intento: {job.attempt} de {MAX_ATTEMPTS}" + (f" (padre {job.parent_id})" if job.parent_id else "")
+                )
+            if job.last_output_at:
+                lines.append(f"última salida: hace {max(0, int(time.time() - job.last_output_at))}s")
             if job.status in (DONE, FAILED) and job.exit_code is not None:
                 lines.append(f"código de salida: {job.exit_code}")
             tail = job.output[-1500:]

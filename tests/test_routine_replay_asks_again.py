@@ -7,7 +7,6 @@ next step.
 """
 
 import asyncio
-import json
 
 import pytest
 

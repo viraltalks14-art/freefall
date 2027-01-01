@@ -196,10 +196,10 @@ def test_a_missing_file_is_not_reported_as_success(tmp_path):
     assert "no existe" in verdict.evidence
 
 
-def test_storage_recovery_needs_a_real_increase():
+def test_storage_recovery_needs_a_real_increase(tmp_path):
     import shutil
 
-    workspace = Workspace(Path("/tmp"))
+    workspace = Workspace(tmp_path)
     after = shutil.disk_usage(workspace.root).free
     verified = verify("libera espacio en el disco", workspace, before_free=after - 2 * 1024 * 1024)
     assert verified is not None and verified.ok is True

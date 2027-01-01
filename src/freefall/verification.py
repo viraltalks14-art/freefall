@@ -74,7 +74,9 @@ def _safe_target(workspace, value: str) -> Path | None:
         candidate = Path(value)
         if candidate.is_absolute():
             resolved = candidate.resolve()
-            return resolved if resolved == root or root in resolved.parents else None
+            if resolved != root and root not in resolved.parents:
+                return None
+            return workspace.path(str(resolved.relative_to(root)))
         return workspace.path(value)
     except (AttributeError, OSError, ValueError, TypeError):
         return None
@@ -128,7 +130,10 @@ def _file_verdict(objective: str, workspace, started: float, details: str) -> Ve
             return Verdict(False, "file", f"no existe {value}", True)
         if not target.is_file():
             continue
-        stat = target.stat()
+        try:
+            stat = target.stat()
+        except OSError:
+            continue
         if stat.st_size <= 0:
             return Verdict(False, "file", f"{value} existe pero está vacío", True)
         if started and stat.st_mtime + 2 < started:
@@ -178,13 +183,19 @@ def _config_verdict(objective: str, workspace, started: float) -> Verdict | None
         target = _safe_target(workspace, value)
         if target is None or not target.exists() or not target.is_file():
             continue
+        try:
+            size = target.stat().st_size
+        except OSError:
+            continue
         if target.suffix.lower() == ".json":
+            if size > 2 * 1024 * 1024:
+                return Verdict(None, "config", f"{value} es demasiado grande para comprobarlo", False)
             try:
                 parsed = json.loads(target.read_text("utf-8"))
             except (OSError, ValueError, UnicodeError):
                 return Verdict(False, "config", f"{value} no es JSON válido", True)
             return Verdict(True, "config", f"configuración verificada: {value} ({type(parsed).__name__})", True)
-        if target.stat().st_size > 0:
+        if size > 0:
             return Verdict(True, "config", f"configuración verificada: {value}", True)
     return None
 

@@ -170,6 +170,9 @@ def test_failed_step_keeps_its_error_when_reopened(tmp_path):
         ("unknown tool foo", "tool"),
         ("captcha required", "blocker"),
         ("no space left on device", "resource"),
+        ("[WinError 5] Access is denied", "permission"),
+        ("The system cannot find the path specified", "assumption"),
+        ("'foo' is not recognized as an internal or external command", "tool"),
     ],
 )
 def test_failure_is_classified_for_recovery(detail, kind):

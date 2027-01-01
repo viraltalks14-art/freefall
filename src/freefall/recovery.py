@@ -27,6 +27,8 @@ _TRANSIENT = (
     "busy",
     "try again",
     "reintenta",
+    "being used by another process",
+    "está siendo usado por otro proceso",
 )
 _PERMISSION = (
     "permission denied",
@@ -43,6 +45,8 @@ _PERMISSION = (
     "administrator",
     "administrador",
     "privilege",
+    "winerror 5",
+    "unauthorizedaccess",
 )
 _RESOURCE = (
     "no space",
@@ -68,6 +72,8 @@ _TOOL = (
     "no soportado",
     "bad request",
     "400",
+    "not recognized as an internal or external command",
+    "no se reconoce como un comando",
 )
 _ASSUMPTION = (
     "no such file",
@@ -82,6 +88,9 @@ _ASSUMPTION = (
     "no encuentro",
     "wrong",
     "incorrect",
+    "winerror 2",
+    "system cannot find the path",
+    "el sistema no puede encontrar",
 )
 _BLOCKER = (
     "captcha",

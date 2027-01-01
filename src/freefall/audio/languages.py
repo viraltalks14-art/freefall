@@ -47,6 +47,10 @@ _SPANISH_HINT = (
     "Transcribe faithfully in Spanish; do not translate into Catalan or English, "
     "do not summarize, and keep long sentences, natural pauses and fillers."
 )
+_SPANISH_GENERIC_HINT = (
+    "The speaker uses Spanish. Transcribe faithfully in Spanish; do not translate, "
+    "do not summarize, and keep long sentences, natural pauses and fillers."
+)
 _CATALAN_HINT = (
     "The speaker may use Catalan or Castilian Spanish from Spain, sometimes in the same "
     "sentence. Transcribe faithfully in the language actually spoken; do not translate, "
@@ -87,8 +91,11 @@ def transcription_hint(code: str | None) -> str:
     models, and a long request with natural pauses is often shortened.
     """
     base = normalize_language(code)
+    raw = (code or "").strip().lower().replace("_", "-")
     if base == "es":
-        return _SPANISH_HINT
+        # A bare "es" is the project's Castilian default; other regions get a
+        # neutral hint so Mexico/Argentina are not told to expect a Catalan accent.
+        return _SPANISH_HINT if raw in ("", "es", "es-es") else _SPANISH_GENERIC_HINT
     if base == "ca":
         return _CATALAN_HINT
     return ""

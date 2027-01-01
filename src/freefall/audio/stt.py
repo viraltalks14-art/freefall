@@ -93,7 +93,7 @@ class OpenAITranscription:
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
-        self.prompt = transcription_hint(self.language)
+        self.prompt = transcription_hint(language)
         self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
 
@@ -137,14 +137,16 @@ class GeminiTranscription:
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.language_label = language_name(language)
+        self.language_hint = transcription_hint(language)
         self.last_ms = 0.0
 
     @property
     def prompt(self) -> str:
         if not self.language:
             return self._PROMPT
-        hint = transcription_hint(self.language)
-        return f"The speaker uses {language_name(self.language)}. {hint + ' ' if hint else ''}" + self._PROMPT
+        hint = self.language_hint
+        return f"The speaker uses {self.language_label}. {hint + ' ' if hint else ''}" + self._PROMPT
 
     @property
     def key_missing(self) -> bool:

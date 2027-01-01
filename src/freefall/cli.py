@@ -104,7 +104,8 @@ def _config_from_args(args) -> Config:
     from .audio.languages import normalize_language
 
     try:
-        cfg.stt_language = normalize_language(cfg.stt_language)
+        raw_language = str(cfg.stt_language or "").strip().lower().replace("_", "-")
+        cfg.stt_language = raw_language if normalize_language(raw_language) else ""
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     if getattr(args, "exclude_app", None):

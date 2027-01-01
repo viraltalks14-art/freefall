@@ -1,0 +1,695 @@
+"""Persistent, autonomous objective jobs."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import math
+import os
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .redact import redact
+from .storage import atomic_write_json, file_lock
+from .typed_text import scrub
+
+PLANNED = "planned"
+RUNNING = "running"
+EXECUTED = "executed"
+VERIFIED = "verified"
+COMPLETED = "completed"
+FAILED = "failed"
+INTERRUPTED = "interrupted"
+CANCELLED = "cancelled"
+STATES = {PLANNED, RUNNING, EXECUTED, VERIFIED, COMPLETED, FAILED, INTERRUPTED, CANCELLED}
+ACTIVE = {PLANNED, RUNNING, VERIFIED}
+RETRYABLE = {EXECUTED, FAILED, INTERRUPTED}
+MAX_JOBS = 8
+MAX_OBJECTIVE = 1000
+MAX_NAME = 80
+MAX_ATTEMPTS = 3
+MAX_CHECKPOINTS = 80
+MAX_EVENTS = 100
+MAX_ATTEMPT_RECORDS = 12
+MAX_DETAIL = 1200
+DEFAULT_WAIT = 30.0
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _valid_id(value: object) -> bool:
+    return isinstance(value, str) and 1 < len(value) <= 40 and all(c.isalnum() or c in "-_" for c in value)
+
+
+def _clean(value: object, limit: int) -> str:
+    return scrub(redact(str(value or ""))).replace("\x00", "")[:limit]
+
+
+@dataclass
+class ObjectiveJob:
+    id: str
+    objective: str
+    name: str = ""
+    status: str = PLANNED
+    created: float = field(default_factory=_now)
+    updated: float = field(default_factory=_now)
+    started: float | None = None
+    ended: float | None = None
+    task_id: str = ""
+    attempt: int = 1
+    max_attempts: int = MAX_ATTEMPTS
+    evidence: str = ""
+    note: str = ""
+    error: str = ""
+    cancel_requested: bool = False
+    interrupt_requested: bool = False
+    checkpoints: list[dict] = field(default_factory=list)
+    events: list[dict] = field(default_factory=list)
+    attempts: list[dict] = field(default_factory=list)
+
+    @property
+    def active(self) -> bool:
+        return self.status in ACTIVE
+
+    def elapsed(self, now: float | None = None) -> float:
+        if self.started is None:
+            return 0.0
+        end = self.ended if self.ended is not None else (now or _now())
+        return max(0.0, end - self.started)
+
+    def summary(self, now: float | None = None) -> str:
+        state = {
+            PLANNED: "planificado",
+            RUNNING: f"en ejecución {int(self.elapsed(now))}s",
+            EXECUTED: "ejecutado sin verificar",
+            VERIFIED: "verificado",
+            COMPLETED: "completado y verificado",
+            FAILED: "falló",
+            INTERRUPTED: "interrumpido por reinicio",
+            CANCELLED: "cancelado",
+        }.get(self.status, self.status)
+        what = self.name or self.objective
+        line = f"{self.id} [{state}] {what[:160]}"
+        if self.attempt > 1:
+            line += f" (intento {self.attempt}/{self.max_attempts})"
+        if self.note:
+            line += f" — {self.note[:240]}"
+        return line
+
+    def to_json(self) -> dict:
+        return {
+            "id": self.id,
+            "objective": _clean(self.objective, MAX_OBJECTIVE),
+            "name": _clean(self.name, MAX_NAME),
+            "status": self.status,
+            "created": self.created,
+            "updated": self.updated,
+            "started": self.started,
+            "ended": self.ended,
+            "task_id": self.task_id,
+            "attempt": self.attempt,
+            "max_attempts": self.max_attempts,
+            "evidence": _clean(self.evidence, 4000),
+            "note": _clean(self.note, 1200),
+            "error": _clean(self.error, 1200),
+            "cancel_requested": bool(self.cancel_requested),
+            "interrupt_requested": bool(self.interrupt_requested),
+            "checkpoints": self.checkpoints[-MAX_CHECKPOINTS:],
+            "events": self.events[-MAX_EVENTS:],
+            "attempts": self.attempts[-MAX_ATTEMPT_RECORDS:],
+        }
+
+
+class ObjectiveRunner:
+    def __init__(self, path: Path | None, factory, *, active=lambda: True, max_jobs: int = MAX_JOBS, poll: float = 0.1):
+        self.path = Path(path) if path else None
+        self.factory = factory
+        self._active = active
+        self.max_jobs = max(1, min(int(max_jobs), 32))
+        self._poll = max(0.02, float(poll))
+        self._lock = file_lock(self.path) if self.path else threading.RLock()
+        self._jobs: dict[str, ObjectiveJob] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._events: list[dict] = []
+        self._closing = False
+        base = self.path.parent if self.path else Path.home() / ".freefall"
+        self.root = base / "objective-jobs"
+        self._load()
+
+    # ---- persistence -----------------------------------------------------
+    def _quarantine(self) -> None:
+        if not self.path or not self.path.exists():
+            return
+        try:
+            os.replace(self.path, self.path.with_name(f"{self.path.name}.corrupt-{time.time_ns()}"))
+        except OSError:
+            pass
+
+    def _load(self) -> None:
+        if not self.path:
+            return
+        with self._lock:
+            try:
+                raw = json.loads(self.path.read_text("utf-8"))
+            except FileNotFoundError:
+                return
+            except (OSError, ValueError, UnicodeError):
+                self._quarantine()
+                return
+            jobs = raw.get("jobs") if isinstance(raw, dict) else None
+            if not isinstance(jobs, list):
+                self._quarantine()
+                return
+            changed = False
+            for item in jobs[-self.max_jobs :]:
+                job = self._from_json(item)
+                if job is None:
+                    continue
+                if job.status in (PLANNED, RUNNING):
+                    job.status = INTERRUPTED
+                    job.ended = _now()
+                    job.note = "Freefall se reinició: el trabajo quedó interrumpido; revisa la evidencia y reanúdalo"
+                    self._event(job, "interrupted", f"Trabajo {job.id} interrumpido por reinicio")
+                    changed = True
+                elif job.status == VERIFIED and job.evidence:
+                    job.status = COMPLETED
+                    job.ended = job.ended or _now()
+                    self._event(job, "recovered_completed", f"Trabajo {job.id} completado desde evidencia verificada")
+                    changed = True
+                self._jobs[job.id] = job
+            if changed:
+                self._save_locked()
+
+    def _from_json(self, item: object) -> ObjectiveJob | None:
+        if not isinstance(item, dict) or not _valid_id(item.get("id")):
+            return None
+        objective, status = item.get("objective"), item.get("status")
+        if not isinstance(objective, str) or not objective.strip() or len(objective) > MAX_OBJECTIVE:
+            return None
+        if status not in STATES:
+            return None
+
+        def number(value, default: float) -> float:
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                return float(value)
+            return default
+
+        def optional_number(value) -> float | None:
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                return float(value)
+            return None
+
+        created = number(item.get("created"), _now())
+        updated = number(item.get("updated"), created)
+        attempt, max_attempts = item.get("attempt", 1), item.get("max_attempts", MAX_ATTEMPTS)
+        if isinstance(attempt, bool) or not isinstance(attempt, int):
+            attempt = 1
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
+            max_attempts = MAX_ATTEMPTS
+        job = ObjectiveJob(
+            id=item["id"],
+            objective=_clean(objective, MAX_OBJECTIVE),
+            name=_clean(item.get("name"), MAX_NAME),
+            status=status,
+            created=created,
+            updated=updated,
+            started=optional_number(item.get("started")),
+            ended=optional_number(item.get("ended")),
+            task_id=str(item.get("task_id"))[:40] if _valid_id(item.get("task_id")) else "",
+            attempt=max(1, min(attempt, MAX_ATTEMPTS)),
+            max_attempts=max(1, min(max_attempts, MAX_ATTEMPTS)),
+            evidence=_clean(item.get("evidence"), 4000),
+            note=_clean(item.get("note"), 1200),
+            error=_clean(item.get("error"), 1200),
+            cancel_requested=bool(item.get("cancel_requested")),
+            interrupt_requested=bool(item.get("interrupt_requested")),
+        )
+        for entry in (item.get("checkpoints") or [])[-MAX_CHECKPOINTS:]:
+            if isinstance(entry, dict):
+                job.checkpoints.append(
+                    {
+                        "at": number(entry.get("at"), 0.0),
+                        "kind": _clean(entry.get("kind"), 40),
+                        "action": _clean(entry.get("action"), 300),
+                        "outcome": _clean(entry.get("outcome"), 40),
+                        "phase": _clean(entry.get("phase"), 20),
+                        "detail": _clean(entry.get("detail"), MAX_DETAIL),
+                    }
+                )
+        for entry in (item.get("events") or [])[-MAX_EVENTS:]:
+            if isinstance(entry, dict):
+                job.events.append(
+                    {
+                        "at": number(entry.get("at"), 0.0),
+                        "kind": _clean(entry.get("kind"), 40),
+                        "text": _clean(entry.get("text"), 600),
+                    }
+                )
+        for entry in (item.get("attempts") or [])[-MAX_ATTEMPT_RECORDS:]:
+            if isinstance(entry, dict):
+                job.attempts.append(
+                    {
+                        "attempt": entry.get("attempt") if isinstance(entry.get("attempt"), int) else 1,
+                        "started": number(entry.get("started"), 0.0),
+                        "ended": optional_number(entry.get("ended")),
+                        "status": _clean(entry.get("status"), 40),
+                        "text": _clean(entry.get("text"), 1200),
+                    }
+                )
+        return job
+
+    def _save_locked(self) -> None:
+        if not self.path:
+            return
+        jobs = [job.to_json() for job in self._ordered()[-self.max_jobs :]]
+        try:
+            atomic_write_json(self.path, {"version": 1, "jobs": jobs})
+        except (OSError, ValueError):
+            pass
+
+    def _ordered(self) -> list[ObjectiveJob]:
+        return sorted(self._jobs.values(), key=lambda job: job.created)
+
+    def _event(self, job: ObjectiveJob, kind: str, text: str) -> None:
+        event = {"at": _now(), "kind": kind[:40], "text": _clean(text, 600)}
+        job.events.append(event)
+        job.events = job.events[-MAX_EVENTS:]
+        job.updated = _now()
+        self._events.append({**event, "id": job.id, "task_id": job.task_id, "status": job.status})
+        self._events = self._events[-MAX_EVENTS:]
+
+    def _get(self, job_id: str) -> ObjectiveJob:
+        if not _valid_id(job_id):
+            raise ValueError("identificador de trabajo inválido")
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise ValueError(f"no existe el trabajo {job_id}")
+            return job
+
+    def job_dir(self, job_id: str) -> Path:
+        self._get(job_id)
+        path = self.root / job_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    # ---- lifecycle -------------------------------------------------------
+    async def start(
+        self, objective: str, name: str = "", max_attempts: int = MAX_ATTEMPTS, *, task_id: str = ""
+    ) -> ObjectiveJob:
+        if not callable(self.factory):
+            raise ValueError("no hay un ejecutor de objetivos configurado")
+        if not isinstance(objective, str) or not objective.strip() or len(objective) > MAX_OBJECTIVE:
+            raise ValueError("objetivo vacío, inválido o demasiado largo")
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= MAX_ATTEMPTS:
+            raise ValueError(f"max_attempts debe estar entre 1 y {MAX_ATTEMPTS}")
+        with self._lock:
+            if self._closing:
+                raise ValueError("el gestor de trabajos se está cerrando")
+            if len([job for job in self._jobs.values() if job.active]) >= self.max_jobs:
+                raise ValueError(f"demasiados trabajos activos ({self.max_jobs})")
+            job = ObjectiveJob(
+                id="o" + uuid.uuid4().hex[:8],
+                objective=objective.strip(),
+                name=_clean(name, MAX_NAME),
+                task_id=task_id if _valid_id(task_id) else "task-" + uuid.uuid4().hex[:12],
+                max_attempts=max_attempts,
+            )
+            self._jobs[job.id] = job
+            self._event(job, "planned", f"Objetivo {job.id} planificado: {(name or objective)[:120]}")
+            self._save_locked()
+        self._spawn(job)
+        return job
+
+    def _spawn(self, job: ObjectiveJob) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError as exc:
+            raise RuntimeError("un trabajo autónomo necesita un bucle asyncio activo") from exc
+        with self._lock:
+            task = self._tasks.get(job.id)
+            if task is not None and not task.done():
+                raise ValueError(f"el trabajo {job.id} ya está en ejecución")
+            job.status = RUNNING
+            job.started = _now()
+            job.ended = None
+            job.cancel_requested = False
+            job.interrupt_requested = False
+            job.note = ""
+            job.error = ""
+            self._event(job, "started", f"Trabajo {job.id} en ejecución (intento {job.attempt}/{job.max_attempts})")
+            self._save_locked()
+        task = loop.create_task(self._run(job), name=f"freefall-objective-{job.id}")
+        self._tasks[job.id] = task
+        task.add_done_callback(lambda _t, jid=job.id: self._tasks.pop(jid, None))
+
+    def _call_executor(self, executor, job: ObjectiveJob):
+        run = getattr(executor, "run", None)
+        if not callable(run):
+            raise TypeError("el ejecutor no tiene run()")
+        try:
+            params = inspect.signature(run).parameters
+        except (TypeError, ValueError):
+            params = {}
+        kwargs = {}
+        if "task_id" in params:
+            kwargs["task_id"] = job.task_id
+        if "retry" in params:
+            kwargs["retry"] = job.attempt > 1
+        return run(job.objective, **kwargs)
+
+    async def _run(self, job: ObjectiveJob) -> None:
+        began = _now()
+        executor = None
+        result: object = ("Error", "el ejecutor no devolvió un resultado")
+        try:
+            executor = self.factory(job)
+            if executor is None:
+                raise ValueError("no se pudo crear el ejecutor del objetivo")
+            if hasattr(executor, "on_progress"):
+                executor.on_progress = lambda event: self._checkpoint(job, event)
+            result = self._call_executor(executor, job)
+            if inspect.isawaitable(result):
+                result = await result
+        except asyncio.CancelledError:
+            with self._lock:
+                if job.interrupt_requested:
+                    job.status = INTERRUPTED
+                    job.note = "Freefall se cerró durante el trabajo; el estado quedó guardado para reanudarlo"
+                    self._event(job, "interrupted", f"Trabajo {job.id} interrumpido al cerrar Freefall")
+                else:
+                    job.status = CANCELLED
+                    job.note = "cancelado por el usuario"
+                    self._event(job, "cancelled", f"Trabajo {job.id} cancelado")
+                job.ended = _now()
+                self._record_attempt(job, began, job.status, job.note)
+                self._save_locked()
+            if executor is not None:
+                jobs = getattr(executor, "jobs", None)
+                if jobs is not None:
+                    try:
+                        jobs.stop_all("el objetivo fue cancelado")
+                    except Exception:
+                        pass
+            return
+        except Exception as exc:
+            result = ("Error", f"{type(exc).__name__}: {str(exc)[:300]}")
+        status, text = self._normalise_result(result)
+        with self._lock:
+            job.ended = _now()
+            if job.cancel_requested:
+                status, text = CANCELLED, "cancelado por el usuario"
+            if status == COMPLETED:
+                job.evidence = _clean(text, 4000)
+                job.status = VERIFIED
+                job.note = "resultado verificado"
+                self._event(job, "verified", f"Trabajo {job.id} verificado: {job.evidence[:300]}")
+                self._save_locked()
+                job.status = COMPLETED
+                job.note = "completado y verificado"
+                self._event(job, "completed", f"Trabajo {job.id} completado con evidencia")
+            elif status == CANCELLED:
+                job.status = CANCELLED
+                job.note = text or "cancelado"
+                job.error = ""
+                self._event(job, "cancelled", f"Trabajo {job.id}: {job.note[:300]}")
+            elif status == FAILED:
+                job.status = FAILED
+                job.error = _clean(text, 1200) or "el objetivo falló"
+                job.note = job.error[:300]
+                self._event(job, "failed", f"Trabajo {job.id}: {job.note}")
+            else:
+                job.status = EXECUTED
+                job.note = f"sin verificación: {text}" if text else "terminó sin verificación"
+                self._event(job, "executed_unverified", f"Trabajo {job.id} {job.note[:300]}")
+            self._record_attempt(job, began, job.status, text)
+            self._save_locked()
+
+    @staticmethod
+    def _normalise_result(result: object) -> tuple[str, str]:
+        if isinstance(result, (tuple, list)) and result:
+            status = str(result[0] or "")
+            text = str(result[1] if len(result) > 1 else "")
+        else:
+            status, text = str(result or ""), ""
+        if status == "Completado y verificado":
+            return COMPLETED, text
+        if status in ("Detenido", "Detenido por seguridad"):
+            return CANCELLED, text
+        if status == "Error":
+            return FAILED, text
+        return EXECUTED, text or status
+
+    def _record_attempt(self, job: ObjectiveJob, began: float, status: str, text: str) -> None:
+        job.attempts.append(
+            {
+                "attempt": job.attempt,
+                "started": began,
+                "ended": _now(),
+                "status": status,
+                "text": _clean(text, 1200),
+            }
+        )
+        job.attempts = job.attempts[-MAX_ATTEMPT_RECORDS:]
+
+    def _checkpoint(self, job: ObjectiveJob, event: object) -> None:
+        if not isinstance(event, dict):
+            return
+        with self._lock:
+            if job.status != RUNNING:
+                return
+            entry = {
+                "at": _now(),
+                "kind": _clean(event.get("kind") or "tool", 40),
+                "action": _clean(event.get("action"), 300),
+                "outcome": _clean(event.get("outcome"), 40),
+                "phase": _clean(event.get("phase"), 20),
+                "detail": _clean(event.get("detail"), MAX_DETAIL),
+            }
+            job.checkpoints.append(entry)
+            job.checkpoints = job.checkpoints[-MAX_CHECKPOINTS:]
+            job.updated = _now()
+            if entry["phase"] in ("verified", "failed", "blocked") or entry["outcome"] in (
+                "BLOQUEADO",
+                "ERROR TÉCNICO",
+                "FALLO",
+            ):
+                self._event(
+                    job,
+                    "checkpoint",
+                    f"{entry['action']}: {entry['detail'] or entry['outcome']}",
+                )
+            self._save_locked()
+
+    # ---- observation -----------------------------------------------------
+    def active(self, job: ObjectiveJob) -> bool:
+        if self._closing or job.cancel_requested or job.interrupt_requested or job.status not in ACTIVE:
+            return False
+        try:
+            return bool(self._active())
+        except Exception:
+            return False
+
+    def running(self) -> list[ObjectiveJob]:
+        with self._lock:
+            return [job for job in self._ordered() if job.active]
+
+    def get(self, job_id: str) -> ObjectiveJob:
+        return self._get(job_id)
+
+    def recover(self) -> list[ObjectiveJob]:
+        """Interrupted jobs whose persisted checkpoints can be resumed."""
+        with self._lock:
+            return [job for job in self._ordered() if job.status == INTERRUPTED]
+
+    async def resume(self, job_id: str) -> ObjectiveJob:
+        """Explicitly resume a recovered job; never bypasses a retry bound."""
+        return await self.retry(job_id)
+
+    def status(self, job_id: str) -> str:
+        job = self._get(job_id)
+        with self._lock:
+            lines = [
+                job.summary(),
+                f"objetivo: {job.objective[:1000]}",
+                f"estado: {job.status}",
+                f"intento: {job.attempt} de {job.max_attempts}",
+                f"inicio: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.started or job.created))}",
+            ]
+            if job.evidence:
+                lines.append(f"evidencia verificada: {job.evidence[:1200]}")
+            if job.error:
+                lines.append(f"error: {job.error}")
+            if job.note and job.note not in (job.error, "completado y verificado"):
+                lines.append(f"nota: {job.note}")
+            if job.checkpoints:
+                lines.append("últimos puntos de control:")
+                for entry in job.checkpoints[-8:]:
+                    lines.append(
+                        f"- [{entry['phase'] or 'executed'}/{entry['outcome']}] {entry['action']}: {entry['detail'][:240]}"
+                    )
+            return "\n".join(lines)
+
+    def output(self, job_id: str, offset: int | None = None) -> str:
+        job = self._get(job_id)
+        with self._lock:
+            rows = [
+                f"[{time.strftime('%H:%M:%S', time.localtime(entry['at']))}] "
+                f"[{entry['phase'] or 'executed'}/{entry['outcome']}] {entry['action']}: {entry['detail']}"
+                for entry in job.checkpoints
+            ]
+            if job.evidence:
+                rows.append(f"[verified] {job.evidence}")
+            text = "\n".join(rows) or "(sin actividad registrada)"
+            if offset is None:
+                start = max(0, len(text) - 6000)
+                head = f"{job.id} [{job.status}] historial reciente (total {len(text)}):\n"
+            else:
+                start = max(0, min(int(offset), len(text)))
+                head = f"{job.id} [{job.status}] historial desde {start}:\n"
+            chunk = text[start : start + 6000]
+            more = len(text) - start - len(chunk)
+            return head + chunk + (f"\n[quedan {more} caracteres; usa offset={start + len(chunk)}]" if more > 0 else "")
+
+    async def wait(self, job_id: str, seconds: float = DEFAULT_WAIT) -> str:
+        job = self._get(job_id)
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 1 <= seconds <= 60:
+            raise ValueError("seconds debe estar entre 1 y 60")
+        end = time.monotonic() + float(seconds)
+        while job.active and time.monotonic() < end:
+            await asyncio.sleep(min(self._poll * 2, 0.2))
+        return self.status(job_id)
+
+    async def cancel(self, job_id: str, seconds: float = 5.0) -> str:
+        job = self._get(job_id)
+        with self._lock:
+            if job.status == PLANNED:
+                job.status = CANCELLED
+                job.ended = _now()
+                job.note = "cancelado antes de empezar"
+                self._event(job, "cancelled", f"Trabajo {job.id} cancelado antes de empezar")
+                self._save_locked()
+                return f"{job.id} cancelado"
+            if not job.active:
+                return f"{job.id} ya no está en ejecución ({job.status})"
+            job.cancel_requested = True
+            job.note = "cancelación solicitada"
+            self._event(job, "cancel_requested", f"Cancelación solicitada para {job.id}")
+            self._save_locked()
+        task = self._tasks.get(job.id)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                async with asyncio.timeout(max(0.5, min(float(seconds), 30.0))):
+                    await asyncio.shield(task)
+            except TimeoutError:
+                pass
+        if job.status in ACTIVE:
+            return f"{job.id}: cancelación solicitada; el ejecutor aún no confirmó su salida"
+        return f"{job.id} cancelado ({job.status})"
+
+    async def retry(self, job_id: str) -> ObjectiveJob:
+        job = self._get(job_id)
+        with self._lock:
+            if self._closing:
+                raise ValueError("el gestor de trabajos se está cerrando")
+            if job.status not in RETRYABLE:
+                raise ValueError(f"el trabajo {job.id} no se puede reanudar ({job.status})")
+            if job.attempt >= job.max_attempts:
+                raise ValueError(f"el trabajo {job.id} ya alcanzó {job.max_attempts} intentos")
+            job.attempt += 1
+            job.status = PLANNED
+            job.ended = None
+            job.evidence = ""
+            job.note = ""
+            job.error = ""
+            self._event(job, "retry", f"Trabajo {job.id} reanudado (intento {job.attempt}/{job.max_attempts})")
+            self._save_locked()
+        self._spawn(job)
+        return job
+
+    async def shutdown(self, reason: str = "Freefall se cerró") -> list[str]:
+        with self._lock:
+            self._closing = True
+            ids = [job.id for job in self._jobs.values() if job.active]
+            for job in self._jobs.values():
+                if job.active:
+                    job.interrupt_requested = True
+                    job.note = reason
+                    self._event(job, "closing", f"{reason}: {job.id}")
+            self._save_locked()
+        tasks = [self._tasks[job_id] for job_id in ids if job_id in self._tasks and not self._tasks[job_id].done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        with self._lock:
+            for job in self._jobs.values():
+                if job.active:
+                    job.status = INTERRUPTED
+                    job.ended = _now()
+                    job.note = reason
+            self._save_locked()
+            return ids
+
+    # ---- presentation ----------------------------------------------------
+    def _visible(self, jobs: list[ObjectiveJob], task_id: str | None) -> list[ObjectiveJob]:
+        if not task_id:
+            return jobs
+        return [job for job in jobs if job.task_id in ("", task_id) or job.active or job.status == INTERRUPTED]
+
+    def list(self, task_id: str | None = None) -> str:
+        with self._lock:
+            jobs = self._visible(self._ordered(), task_id)
+            if not jobs:
+                return "(sin trabajos autónomos)"
+            return "\n".join(job.summary() for job in jobs)
+
+    def render(self, limit: int = 5, task_id: str | None = None) -> str:
+        with self._lock:
+            jobs = self._visible(self._ordered(), task_id)
+            if not jobs:
+                return "(sin trabajos autónomos en este objetivo)"
+            active = [job for job in jobs if job.active]
+            finished = [job for job in jobs if not job.active][-limit:]
+            return "TRABAJOS AUTÓNOMOS:\n" + "\n".join(job.summary() for job in active + finished)
+
+    def evidence(self, task_id: str | None = None) -> str:
+        with self._lock:
+            jobs = self._visible(self._ordered(), task_id)
+            if not jobs:
+                return "(sin trabajos autónomos en este objetivo)"
+            lines = []
+            for job in jobs:
+                lines.append(job.summary())
+                if job.evidence:
+                    lines.append(f"  evidencia verificada de {job.id}: {job.evidence[:1200]}")
+                elif job.checkpoints:
+                    for entry in job.checkpoints[-3:]:
+                        lines.append(
+                            f"  {job.id} [{entry['phase'] or 'executed'}/{entry['outcome']}] "
+                            f"{entry['action']}: {entry['detail'][:300]}"
+                        )
+            return "\n".join(lines)[:12_000]
+
+    def resumable(self) -> list[ObjectiveJob]:
+        with self._lock:
+            return [job for job in self._ordered() if job.status in RETRYABLE]
+
+    def poll_events(self, task_id: str | None = None) -> list[dict]:
+        with self._lock:
+            events, self._events = self._events, []
+            if not task_id:
+                return events
+            return [
+                event
+                for event in events
+                if event.get("task_id") in ("", task_id)
+                or (self._jobs.get(event.get("id")) is not None and self._jobs[event["id"]].active)
+            ]

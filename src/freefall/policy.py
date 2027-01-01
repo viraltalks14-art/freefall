@@ -109,7 +109,17 @@ def decide_local(
     if problem:
         return Decision(ERROR, problem)
     kind = action["action"]
-    if tainted and kind in ("run", "job_start", "job_retry", "clean_generated", "clean_temp", "remember", "forget"):
+    if tainted and kind in (
+        "run",
+        "job_start",
+        "job_retry",
+        "objective_start",
+        "objective_retry",
+        "clean_generated",
+        "clean_temp",
+        "remember",
+        "forget",
+    ):
         return Decision(BLOCK, "había contenido hostil en esta tarea")
     if kind in ("run", "job_start", "job_retry") and not run_allowed:
         return Decision(ERROR, "no hay un ejecutor disponible en esta instalación")

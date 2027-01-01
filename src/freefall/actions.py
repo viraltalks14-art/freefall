@@ -61,6 +61,18 @@ LOCAL_SPECS: dict[str, dict[str, Any]] = {
     "job_wait": {"required": {"id": "text"}, "optional": {"seconds": "number"}},
     "job_cancel": {"required": {"id": "text"}, "optional": {}},
     "job_list": {"required": {}, "optional": {}},
+    # Objective jobs run a whole autonomous objective in the background with
+    # its own persistent plan and journal; they are observed like command jobs.
+    "objective_start": {
+        "required": {"objective": "text"},
+        "optional": {"name": "text", "max_attempts": "number"},
+    },
+    "objective_status": {"required": {"id": "text"}, "optional": {}},
+    "objective_output": {"required": {"id": "text"}, "optional": {"offset": "number"}},
+    "objective_wait": {"required": {"id": "text"}, "optional": {"seconds": "number"}},
+    "objective_cancel": {"required": {"id": "text"}, "optional": {}},
+    "objective_retry": {"required": {"id": "text"}, "optional": {}},
+    "objective_list": {"required": {}, "optional": {}},
 }
 
 LOCAL_ACTIONS = frozenset(LOCAL_SPECS)
@@ -140,6 +152,12 @@ def validate(action: Any) -> str | None:
         "job_output": {"id": 40},
         "job_wait": {"id": 40},
         "job_cancel": {"id": 40},
+        "objective_start": {"objective": 1000, "name": 80},
+        "objective_status": {"id": 40},
+        "objective_output": {"id": 40},
+        "objective_wait": {"id": 40},
+        "objective_cancel": {"id": 40},
+        "objective_retry": {"id": 40},
     }
     for arg, maximum in limits.get(kind, {}).items():
         if arg in action and action[arg] is not None and len(action[arg]) > maximum:
@@ -198,7 +216,18 @@ def validate(action: Any) -> str | None:
         return "argumentos inválidos en plan: plan demasiado largo"
     if kind == "download" and len(action["url"]) > 4096:
         return "argumentos inválidos en download: URL demasiado larga"
-    if kind in ("job_status", "job_output", "job_wait", "job_cancel", "job_retry"):
+    if kind in (
+        "job_status",
+        "job_output",
+        "job_wait",
+        "job_cancel",
+        "job_retry",
+        "objective_status",
+        "objective_output",
+        "objective_wait",
+        "objective_cancel",
+        "objective_retry",
+    ):
         if not re.fullmatch(r"[A-Za-z0-9_-]{2,40}", action["id"]):
             return f"argumentos inválidos en {kind}: id de trabajo no válido"
     if kind == "job_start" and "seconds" in action and action["seconds"] is not None:
@@ -213,4 +242,14 @@ def validate(action: Any) -> str | None:
     if kind == "job_output" and "offset" in action and action["offset"] is not None:
         if int(action["offset"]) != action["offset"] or not 0 <= action["offset"] <= 2_000_000_000:
             return "argumentos inválidos en job_output: offset debe ser un entero no negativo"
+    if kind == "objective_output" and "offset" in action and action["offset"] is not None:
+        if int(action["offset"]) != action["offset"] or not 0 <= action["offset"] <= 2_000_000_000:
+            return "argumentos inválidos en objective_output: offset debe ser un entero no negativo"
+    if kind == "objective_wait" and "seconds" in action and action["seconds"] is not None:
+        if not 1 <= action["seconds"] <= 60:
+            return "argumentos inválidos en objective_wait: seconds debe estar entre 1 y 60"
+    if kind == "objective_start" and "max_attempts" in action and action["max_attempts"] is not None:
+        attempts = action["max_attempts"]
+        if int(attempts) != attempts or not 1 <= attempts <= 3:
+            return "argumentos inválidos en objective_start: max_attempts debe estar entre 1 y 3"
     return None

@@ -376,6 +376,15 @@ class JobRunner:
         """The stored command, used to classify a retry before it starts."""
         return self._get(job_id).command
 
+    def get(self, job_id: str) -> Job:
+        """One job, including a job recovered from disk."""
+        return self._get(job_id)
+
+    def recover(self) -> list[Job]:
+        """Jobs that a restart interrupted and whose partial output is kept."""
+        with self._lock:
+            return [job for job in self._ordered() if job.status == INTERRUPTED]
+
     def retry(self, job_id: str, seconds: float | None = None) -> Job:
         """Start a fresh attempt of an interrupted, failed or timed-out job.
 

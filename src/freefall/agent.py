@@ -62,6 +62,10 @@ through the tool; EACH command string is ONE compact JSON object:
 {"action":"job_status","id":"j1a2b3c4"}  {"action":"job_output","id":"j1a2b3c4","offset":0}  progress and new output
 {"action":"job_wait","id":"j1a2b3c4","seconds":30}  bounded wait (max 60 s), then reports progress  {"action":"job_cancel","id":"..."}  {"action":"job_list"}
 {"action":"job_retry","id":"j1a2b3c4"}  after inspecting the real failure, start a fresh attempt of an interrupted/failed/timed-out job (same command and folder, max 3 attempts)
+{"action":"objective_start","objective":"libera espacio sin borrar documentos","name":"limpieza"}  start a whole autonomous objective in the background; it plans, acts, observes and verifies with its own persistent plan and journal
+{"action":"objective_status","id":"o1a2b3c4"}  {"action":"objective_output","id":"o1a2b3c4"}  progress and checkpoints
+{"action":"objective_wait","id":"o1a2b3c4","seconds":30}  bounded wait (max 60 s), then reports progress
+{"action":"objective_cancel","id":"o1a2b3c4"}  {"action":"objective_retry","id":"o1a2b3c4"}  {"action":"objective_list"}
 {"action":"clean_generated","folder":"web"}  automatically remove only generated/cache folders (node_modules, target, build, dist, bin, obj, __pycache__, pytest caches) under that project folder
 {"action":"clean_temp","older_than_days":14}  when the user explicitly asks to free/clean storage, automatically remove stale temporary/cache files from this user's OS temp folder; keeps recent, locked, personal and executable files
 {"action":"remember","key":"tienda: estado","text":"..."}  {"action":"recall","query":"..."}  {"action":"forget","key":"..."}
@@ -135,8 +139,29 @@ dudosa cambia un destinatario, un archivo o algo irreversible, pregunta. Contest
 
 INPUT_ACTIONS = {"open", "close", "click", "drag", "type", "keys"}
 # Reading a job's state is observation, not progress toward the objective.
-MONITOR = {"job_status", "job_output", "job_wait", "job_list", "job_cancel"}
-READ_HEAVY = {"read_file", "project_inspect", "list_files", "job_output", "job_status", "job_wait"}
+MONITOR = {
+    "job_status",
+    "job_output",
+    "job_wait",
+    "job_list",
+    "job_cancel",
+    "objective_status",
+    "objective_output",
+    "objective_wait",
+    "objective_list",
+    "objective_cancel",
+}
+READ_HEAVY = {
+    "read_file",
+    "project_inspect",
+    "list_files",
+    "job_output",
+    "job_status",
+    "job_wait",
+    "objective_output",
+    "objective_status",
+    "objective_wait",
+}
 NO_PROGRESS_LIMIT = 8
 TRANSIENT_ERRORS = (OSError, TimeoutError, ConnectionError, ValueError)
 JOURNAL_KEYS = {
@@ -201,6 +226,8 @@ class Agent:
         browser: Browser | None = None,
         jobs: jobs_module.JobRunner | None = None,
         journal: journal_module.Journal | None = None,
+        objectives=None,
+        on_progress=None,
     ):
         self.provider = provider
         self.request = request  # async (message) -> reply dict from the window
@@ -225,6 +252,8 @@ class Agent:
         self.journal = journal or journal_module.Journal(
             Path(history_file).with_name("journal.json") if history_file else None
         )
+        self.objectives = objectives  # optional persistent objective-job runner
+        self.on_progress = on_progress  # optional checkpoint sink for a background job
         self.task_id = ""  # scope of this objective for job evidence
         self.resume_note = ""
         self.native_enabled = is_native(provider)
@@ -260,6 +289,19 @@ class Agent:
             )
         except (OSError, ValueError):
             pass  # the journal must never break the task
+        if self.on_progress is not None:
+            try:
+                self.on_progress(
+                    {
+                        "kind": "tool",
+                        "action": self.journal_action(action),
+                        "outcome": outcome,
+                        "detail": detail,
+                        "phase": phase,
+                    }
+                )
+            except Exception:
+                pass  # a checkpoint must never break the task
 
     @staticmethod
     def journal_status(status: str) -> str:
@@ -572,6 +614,35 @@ class Agent:
                 return policy.ALLOW, await self._wait_job(a)
             except Exception as e:
                 return "fail", f"{type(e).__name__}: {str(e)[:400]}"
+        if kind in ("objective_start", "objective_retry", "objective_wait", "objective_cancel"):
+            if self.objectives is None:
+                return "fail", "no hay un gestor de trabajos autónomos configurado"
+            try:
+                if kind == "objective_start":
+                    job = await self.objectives.start(
+                        a["objective"],
+                        a.get("name") or "",
+                        int(a.get("max_attempts") or 3),
+                        task_id=self.task_id,
+                    )
+                    text = (
+                        f"objetivo {job.id} iniciado en segundo plano: {(job.name or job.objective)[:120]}. "
+                        f"Consúltalo con objective_status {job.id} o espera con objective_wait."
+                    )
+                    await self.notify("progress", text, a)
+                    return policy.ALLOW, text
+                if kind == "objective_retry":
+                    job = await self.objectives.retry(a["id"])
+                    text = f"objetivo {job.id} reanudado (intento {job.attempt}/{job.max_attempts})"
+                    await self.notify("progress", text, a)
+                    return policy.ALLOW, text
+                if kind == "objective_cancel":
+                    text = await self.objectives.cancel(a["id"])
+                    await self.notify("progress", text, a)
+                    return policy.ALLOW, text
+                return policy.ALLOW, await self._wait_objective(a)
+            except Exception as e:
+                return "fail", f"{type(e).__name__}: {str(e)[:400]}"
 
         def work() -> tuple[bool, str]:
             if kind == "project_inspect":
@@ -636,6 +707,19 @@ class Agent:
                 return True, self.jobs.cancel(a["id"])
             if kind == "job_list":
                 return True, self.jobs.list()
+            if kind == "objective_status":
+                if self.objectives is None:
+                    raise ValueError("no hay un gestor de trabajos autónomos configurado")
+                return True, self.objectives.status(a["id"])
+            if kind == "objective_output":
+                if self.objectives is None:
+                    raise ValueError("no hay un gestor de trabajos autónomos configurado")
+                offset = a.get("offset")
+                return True, self.objectives.output(a["id"], None if offset is None else int(offset))
+            if kind == "objective_list":
+                if self.objectives is None:
+                    raise ValueError("no hay un gestor de trabajos autónomos configurado")
+                return True, self.objectives.list()
             if kind == "write_file":
                 if "informes" in (p.lower() for p in ws.path(a["path"]).relative_to(ws.root).parts[:-1]):
                     invented = claims.urls(a["content"]) - set(self.steps.data["sources"]) - claims.urls(task)
@@ -684,6 +768,22 @@ class Agent:
                 break
         return text or self.jobs.status(a["id"])
 
+    async def _wait_objective(self, a: dict) -> str:
+        """Wait in bounded slices so a long objective never blocks silently."""
+        seconds = float(a.get("seconds") or 30)
+        if not 1 <= seconds <= 60:
+            raise ValueError("seconds debe estar entre 1 y 60")
+        end = time.monotonic() + seconds
+        text = ""
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            text = await self.objectives.wait(a["id"], min(5.0, max(1.0, remaining)))
+            if not any(job.id == a["id"] for job in self.objectives.running()):
+                break
+        return text or self.objectives.status(a["id"])
+
     async def research(self, a: dict, task: str, tainted: bool):
         """Starts a web search or page read.
 
@@ -720,7 +820,7 @@ class Agent:
 
         return asyncio.create_task(fetch())
 
-    async def run(self, task: str, voice: bool = False) -> tuple[str, str]:
+    async def run(self, task: str, voice: bool = False, *, task_id: str = "", retry: bool = False) -> tuple[str, str]:
         began = time.perf_counter()
         self.native_history = []
         self._native_turn_calls = []
@@ -728,7 +828,7 @@ class Agent:
         self.native_enabled = is_native(self.provider)
         was_interrupted = self.journal.interrupted()
         previous_task = self.journal.task_id_for(task) if was_interrupted else ""
-        self.task_id = previous_task or uuid.uuid4().hex[:12]
+        self.task_id = task_id or previous_task or uuid.uuid4().hex[:12]
         scope = "new"
         with contextlib.suppress(OSError, ValueError):
             scope = self.journal.begin(task, self.task_id)
@@ -739,7 +839,13 @@ class Agent:
             else ""
         )
         try:
-            status, text = await self._fast(task) or await self._run(task, voice)
+            status, text = await self._fast(task) or await self._run(task, voice, retry=retry)
+        except asyncio.CancelledError:
+            # A cancelled objective must not leave its own commands running.
+            self.jobs.stop_all("la tarea fue cancelada")
+            with contextlib.suppress(OSError, ValueError):
+                self.journal.finish("stopped", "cancelado")
+            raise
         except Exception as e:
             # A crash must not leave an unsupervised command running.
             self.jobs.stop_all("la tarea falló de forma inesperada")
@@ -798,8 +904,10 @@ class Agent:
             f"PETICIÓN: {task}\n\nPLAN:\n{self.steps.render()}\n\n"
             f"CRITERIOS DE ÉXITO:\n{self.steps.criteria_text()}\n\n"
             f"EVIDENCIA DEL CUADERNO:\n{self.journal.evidence()}\n\n"
-            f"TRABAJOS:\n{self.jobs.evidence(task_id=self.task_id)}\nACCIONES:\n"
-            + clip("\n".join(log[-25:]), 24_000, head=6_000)
+            f"TRABAJOS:\n{self.jobs.evidence(task_id=self.task_id)}\n"
+            f"TRABAJOS AUTÓNOMOS:\n"
+            f"{self.objectives.evidence(task_id=self.task_id) if self.objectives is not None else '(no configurados)'}\n"
+            f"ACCIONES:\n" + clip("\n".join(log[-25:]), 24_000, head=6_000)
         )
         try:
             verdicts = await self.ask_model(VERIFY, proof, fresh)
@@ -816,7 +924,7 @@ class Agent:
             return "failed", evidence or "No se pudo comprobar el resultado."
         return "partial", evidence or "El verificador no aportó evidencia suficiente."
 
-    async def _run(self, task: str, voice: bool = False) -> tuple[str, str]:
+    async def _run(self, task: str, voice: bool = False, *, retry: bool = False) -> tuple[str, str]:
         started, log, acted, empty, rejected = time.time(), [], False, 0, 0
         self.task_id = self.task_id or uuid.uuid4().hex[:12]
         try:
@@ -828,6 +936,8 @@ class Agent:
                 "El plan guardado pertenecía a otro objetivo y no se reutiliza; "
                 "este objetivo empieza con un plan nuevo."
             )
+        if retry:
+            self.steps.unblock()
         past = clip(self.history(), 6000, head=2000)
         tainted = False
         self.worked = self.planned = False
@@ -846,6 +956,11 @@ class Agent:
                 level = "error" if event["kind"] in ("failed", "timeout") else "progress"
                 await self.notify(level, event["text"])
                 log.append(f"AVISO: {event['text']}")
+            if self.objectives is not None:
+                for event in self.objectives.poll_events(task_id=self.task_id):
+                    level = "error" if event["kind"] in ("failed", "cancelled") else "progress"
+                    await self.notify(level, event["text"])
+                    log.append(f"AVISO DE OBJETIVO: {event['text']}")
             if any(event["kind"] == "done" for event in events):
                 self.worked = True  # a supervised job finished successfully
             try:
@@ -860,7 +975,10 @@ class Agent:
             user = note + (
                 f"MEMORIA:\n{clip(self.notes(task), 2000)}\n\nPLAN:\n{self.steps.render()}\n\n"
                 f"CUADERNO:\n{clip(self.journal.render(12), 4000, head=1000)}\n\n"
-                f"TRABAJOS:\n{self.jobs.render(task_id=self.task_id)}\n\nHISTORIAL:\n{past}\n\n"
+                f"TRABAJOS:\n{self.jobs.render(task_id=self.task_id)}\n\n"
+                f"TRABAJOS AUTÓNOMOS:\n"
+                f"{self.objectives.render(task_id=self.task_id) if self.objectives is not None else '(no configurados)'}\n\n"
+                f"HISTORIAL:\n{past}\n\n"
                 f"PETICIÓN: {task}{VOICE if voice else ''}\n\nHECHO HASTA AHORA:\n" + history
             )
             count, changed, window, fetching = 0, False, None, []
@@ -904,9 +1022,10 @@ class Agent:
                         return "Error", str(a.get("reason", ""))
                     if kind in ("done", "reply"):
                         running = self.jobs.running()
-                        if running:
+                        objective_running = self.objectives.running() if self.objectives is not None else []
+                        if running or objective_running:
                             rejected += 1
-                            ids = ", ".join(job.id for job in running)
+                            ids = ", ".join([job.id for job in running] + [job.id for job in objective_running])
                             self.note_action(a, "rechazado", f"aún hay trabajos en ejecución: {ids}")
                             if rejected < 3:
                                 log.append(
@@ -1013,6 +1132,8 @@ class Agent:
                             "download",
                             "step",
                             "browser",
+                            "objective_start",
+                            "objective_retry",
                         )
                         read_only_batch = a.get("_tool_call_id") and kind in (
                             "project_inspect",
@@ -1033,6 +1154,8 @@ class Agent:
                                 "job_start",
                                 "job_retry",
                                 "job_cancel",
+                                "objective_start",
+                                "objective_retry",
                                 *MONITOR,
                             )
                             or (kind == "browser" and a["op"] not in ("fill", "select"))
@@ -1119,7 +1242,8 @@ class Agent:
                         evidence=not text.startswith("FALLO"),
                     )
             self.flush_native_turn()
-            if self.planned and not self.steps.pending() and not self.jobs.running():
+            objective_running = self.objectives.running() if self.objectives is not None else []
+            if self.planned and not self.steps.pending() and not self.jobs.running() and not objective_running:
                 verdict, evidence = await self.verify_objective(task, started, log)
                 if verdict == "verified":
                     return "Completado y verificado", evidence
@@ -1159,7 +1283,7 @@ class Agent:
             if ran_turn:
                 bad_turns = 0
             if not count:
-                if self.jobs.running():
+                if self.jobs.running() or objective_running:
                     # A background job is the work in progress. An empty model
                     # turn while it runs is not a dead end: keep supervising it
                     # instead of aborting and killing the job.
@@ -1176,7 +1300,7 @@ class Agent:
                     return "Error", "El modelo no devolvió ninguna acción."
                 continue
             empty = 0
-            if meaningful or (self.jobs.running() and self.jobs.output_bytes() > job_bytes):
+            if meaningful or ((self.jobs.running() and self.jobs.output_bytes() > job_bytes) or objective_running):
                 stall = 0
             else:
                 stall += 1
@@ -1191,7 +1315,11 @@ class Agent:
 
 async def serve() -> None:
     from .config import load_config
+    from .job_runner import ObjectiveRunner
+    from .journal import Journal
+    from .plan import Plan
     from .providers import get_provider
+    from .workspace import Workspace
 
     sys.stdin.reconfigure(encoding="utf-8-sig")
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1199,20 +1327,74 @@ async def serve() -> None:
     def send(message: dict) -> None:
         print(json.dumps(message, ensure_ascii=False), flush=True)
 
-    async def receive() -> dict:
-        line = await asyncio.to_thread(sys.stdin.readline)
-        if not line:
-            raise SystemExit(0)
-        return json.loads(line.lstrip("\ufeff"))
+    # One reader for the whole brain: a background objective must not steal a
+    # reply that belongs to the chat turn (or the reverse).
+    tasks: asyncio.Queue = asyncio.Queue()
+    replies: asyncio.Queue = asyncio.Queue()
+
+    async def read() -> None:
+        while True:
+            line = await asyncio.to_thread(sys.stdin.readline)
+            if not line:
+                await tasks.put(None)
+                await replies.put(None)
+                return
+            try:
+                message = json.loads(line.lstrip("\ufeff"))
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            await (tasks if message.get("type") == "task" else replies).put(message)
+
+    reader = asyncio.create_task(read())
+    request_lock = asyncio.Lock()
 
     async def request(message: dict) -> dict:
-        send(message)
-        return await receive()
+        async with request_lock:
+            send(message)
+            reply = await replies.get()
+            if reply is None:
+                raise SystemExit(0)
+            return reply
 
     spec = os.environ.get("FREEFALL_PROVIDER") or "chatgpt:default"
     provider = get_provider(spec, load_config(app_provider=spec))
     history = os.environ.get("FREEFALL_HISTORY")
-    agent = Agent(provider, request, Path(history) if history else None, trusted=trust_store.desktop_authorized)
+    history_file = Path(history) if history else None
+    state_dir = history_file.parent if history_file else Path.cwd()
+    objectives = None
+
+    def job_agent(job):
+        # Each objective has its own plan, journal and command jobs. The
+        # objective text is the only thing it shares with the parent task.
+        folder = objectives.job_dir(job.id)
+        workspace = Workspace()
+
+        def active() -> bool:
+            return objectives.active(job)
+
+        return Agent(
+            provider,
+            request,
+            history_file,
+            trusted=trust_store.desktop_authorized,
+            active=active,
+            workspace=workspace,
+            plan=Plan(folder / "tasks.json"),
+            jobs=jobs_module.JobRunner(workspace, folder / "jobs.json", active=active),
+            journal=Journal(folder / "journal.json"),
+            objectives=None,  # no recursive objective jobs from a background objective
+        )
+
+    objectives = ObjectiveRunner(state_dir / "objective_jobs.json", job_agent, active=trust_store.is_active)
+    agent = Agent(
+        provider,
+        request,
+        history_file,
+        trusted=trust_store.desktop_authorized,
+        objectives=objectives,
+    )
     send({"type": "ready"})
     try:
         await provider.warm()
@@ -1221,17 +1403,21 @@ async def serve() -> None:
         send({"type": "provider", "ok": False, "msg": str(e)})
     try:
         while True:
-            message = await receive()
-            if message.get("type") != "task":
-                continue
+            message = await tasks.get()
+            if message is None:
+                break
             try:
                 status, text = await agent.run(message["text"], bool(message.get("voice")))
             except Exception as e:
                 status, text = "Error", str(e) or type(e).__name__
             send({"type": "status", "status": status, "text": text})
     finally:
-        # A closing brain must not leave unsupervised command processes behind.
+        # A closing brain must not leave unsupervised work behind.
+        await objectives.shutdown("Freefall se cerró")
         agent.jobs.stop_all("Freefall se cerró")
+        reader.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reader
 
 
 if __name__ == "__main__":

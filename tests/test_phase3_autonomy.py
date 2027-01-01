@@ -376,3 +376,11 @@ def test_completed_requires_real_evidence(tmp_path):
     job = asyncio.run(go())
     assert job.status != COMPLETED
     assert "evidencia" in (job.note or job.error).lower()
+
+
+def test_an_absolute_path_outside_the_workspace_is_not_verified(tmp_path):
+    outside = tmp_path.parent / "freefall-outside.txt"
+    outside.write_text("no debe leerse", encoding="utf-8")
+    workspace = Workspace(tmp_path / "workspace")
+    verdict = verify(f"verifica el archivo `{outside}`", workspace, started=time.time() - 10)
+    assert verdict is None or verdict.ok is not True

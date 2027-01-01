@@ -37,7 +37,7 @@ from ..redact import redact
 
 # LANGUAGES and voice_stays_local are still imported from here; they live
 # where the brain can read them at start without the HTTP clients.
-from .languages import LANGUAGES, language_name, normalize_language  # noqa: F401
+from .languages import LANGUAGES, language_name, normalize_language, transcription_hint  # noqa: F401
 from .local_speech import LOCAL_VENDOR, LocalSpeechError, LocalTranscription, is_local, voice_stays_local  # noqa: F401
 
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
@@ -93,6 +93,7 @@ class OpenAITranscription:
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.prompt = transcription_hint(self.language)
         self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
 
@@ -100,6 +101,8 @@ class OpenAITranscription:
         data = {"model": self.model, "response_format": "json"}
         if self.language:
             data["language"] = self.language
+        if self.prompt:
+            data["prompt"] = self.prompt
         return data
 
     @property
@@ -140,7 +143,8 @@ class GeminiTranscription:
     def prompt(self) -> str:
         if not self.language:
             return self._PROMPT
-        return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
+        hint = transcription_hint(self.language)
+        return f"The speaker uses {language_name(self.language)}. {hint + ' ' if hint else ''}" + self._PROMPT
 
     @property
     def key_missing(self) -> bool:

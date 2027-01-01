@@ -79,6 +79,11 @@ class VoicePipeline:
     partial_every_s: float = 1.0
     act_threshold: float = 0.7
     min_words_for_intent: int = 4
+    # Production uses a longer pause than the VAD's conservative default:
+    # natural Spanish/Catalan speech often pauses 600-800 ms inside one
+    # sentence, and cutting there sends two half requests to the planner.
+    hangover_ms: int = 500
+    max_utterance_s: float = 20.0
     # Transcribe the final in the VAD's hangover pause (audio/early.py).
     early: bool = False
     events: list[VoiceEvent] = field(default_factory=list)
@@ -165,7 +170,7 @@ class VoicePipeline:
         try:
             async for pcm, rate in chunks:
                 if vad is None:
-                    vad = EnergyVAD(rate=rate)
+                    vad = EnergyVAD(rate=rate, hangover_ms=self.hangover_ms, max_utterance_s=self.max_utterance_s)
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
                     accept_partials

@@ -1324,6 +1324,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         stt,
         decider,
         partial_every_s=cfg.partial_every_s,
+        hangover_ms=getattr(cfg, "vad_hangover_ms", 500),
+        max_utterance_s=getattr(cfg, "vad_max_utterance_s", 20.0),
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),

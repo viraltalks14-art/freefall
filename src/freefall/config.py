@@ -258,6 +258,13 @@ class Config:
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
     partial_every_s: float = 1.0
+    # Silence that closes one spoken request. 850 ms keeps a natural pause
+    # inside a long Spanish/Catalan sentence together; the VAD's own default
+    # stays at 500 ms for direct callers and tests.
+    vad_hangover_ms: int = 850
+    # A long dictation with pauses can exceed the old 20 s cap. The cap still
+    # bounds memory and the recognizer's request size.
+    vad_max_utterance_s: float = 30.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
     # (audio/early.py). "auto": only when speech-to-text stays on this

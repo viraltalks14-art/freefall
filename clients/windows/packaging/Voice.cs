@@ -62,7 +62,7 @@ partial class App {
       if (info == null) { Say("Falta el reconocimiento de voz en español: Configuración > Hora e idioma > Voz > Agregar voces / idioma Español (con voz)."); return false; }
       var r = NewEngine(info);
       r.SetInputToDefaultAudioDevice();
-      r.EndSilenceTimeout = TimeSpan.FromSeconds(0.8); r.EndSilenceTimeoutAmbiguous = TimeSpan.FromSeconds(1.2);
+      r.EndSilenceTimeout = TimeSpan.FromSeconds(1.2); r.EndSilenceTimeoutAmbiguous = TimeSpan.FromSeconds(1.8);
       r.SpeechHypothesized += (s, e) => {
         if (r != ear || Echo(e.Result.Text)) return;
         if (e.Result.Text.Contains(" ")) Hush();  // barge-in
@@ -128,7 +128,7 @@ partial class App {
 
   static bool IsStop(string text) {
     var t = Plain(text).Trim('.', '!', ' ');
-    return new[] { "para", "para ya", "parate", "detente", "detener", "stop", "basta", "callate", "silencio" }.Contains(t);
+    return new[] { "para", "para ya", "parate", "detente", "detener", "stop", "basta", "basta ya", "callate", "cállate", "silencio", "atura", "atura't", "atura-ho", "prou", "prou ja", "deixa-ho", "cancel·la", "quiet", "quieta" }.Contains(t);
   }
   void Heard(string text) {
     if (IsStop(text)) { Hush(); queued.Clear(); Say("Tú (voz): " + text); Halt(); return; }

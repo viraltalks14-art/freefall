@@ -184,7 +184,16 @@ RISKY_I18N_PLAIN = re.compile(
     "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
 )
 _IMPERATIVE_WORDS = (
-    "abre|abrir|busca|buscar|haz clic|pulsa|escribe|muestra|cierra|encuentra|por favor|"  # es
+    "abre|abrir|busca|buscar|haz clic|pulsa|escribe|muestra|cierra|encuentra|por favor|"
+    "vale|venga|oye|mira|hazme|ponme|pon|quita|apaga|enciende|descarga|instala|guarda|revisa|"
+    "comprueba|organiza|libera|limpia|calcula|resume|traduce|prepara|crea|genera|selecciona|"
+    "marca|desmarca|pincha|navega|entra en|sal de|vuelve|cambia|renombra|mueve|copia|pega|"
+    "corta|exporta|importa|actualiza|ordena|investiga|analiza|compara|"
+    "obre|obrir|busca|busqueu|escriu|escrigui|mostra|mostreu|tanca|tanqueu|troba|trobeu|fes|feu|"
+    "navega|navegueu|descarrega|descarregueu|instal·la|instal·leu|posa|poseu|treu|traieu|apaga|"
+    "apagueu|encén|enceneu|guarda|guardeu|revisa|reviseu|comprova|comproveu|organitza|organitzeu|"
+    "allibera|allibereu|neteja|netegeu|calcula|calculeu|resumeix|resumiu|tradueix|traduïu|"
+    "prepara|prepareu|crea|creteu|genera|genereu|si us plau|"  # ca
     "ouvre|ouvrir|cherche|écris|montre|va sur|ferme|trouve|s'il te plaît|s'il vous plaît|"  # fr
     "öffne|öffnen|suche|klick|klicke|tippe|schreib|schreibe|zeig|zeige|geh zu|schließe|finde|bitte|"  # de
     "abra|pesquise|busque|digite|escreva|mostre|vá para|feche|encontre|"  # pt

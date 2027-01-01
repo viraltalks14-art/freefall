@@ -290,7 +290,8 @@ def test_local_transcription_sends_language_and_16k_audio_and_no_key(offline, wh
     assert text == SPANISH
     (req,) = whisper.posts()
     assert req["path"] == "/v1/audio/transcriptions"
-    assert req["fields"] == {"model": "whisper-1", "response_format": "json", "language": "es"}
+    assert req["fields"]["model"] == "whisper-1" and req["fields"]["language"] == "es"
+    assert "Castilian Spanish" in req["fields"]["prompt"]
     assert req["audio"]["rate"] == 16000 and abs(req["audio"]["seconds"] - 1.0) < 0.01
     assert req["auth"] is None
     assert offline == []  # nothing tried to leave the machine

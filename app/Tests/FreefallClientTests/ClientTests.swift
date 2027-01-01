@@ -683,7 +683,7 @@ import Testing
             let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
             // Generous enough that a loaded CI runner still re-reads the stack
             // after the pill starts yielding; the loop stops as soon as it does.
-            ex.pillWait = 0.5
+            ex.pillWait = 0.3
             var asked = 0
             let app = StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true)
             let pill = StackedWindow(x: 140, y: 140, w: 100, h: 26, isTarget: false, owner: "Freefall")

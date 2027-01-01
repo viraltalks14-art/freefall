@@ -479,8 +479,14 @@ class Agent:
                     self.last_model_error = ""
                 else:
                     timings.emit("model", (time.perf_counter() - began) * 1000)
-                    queue.put_nowait(None)
-                    return
+                    if sent:
+                        queue.put_nowait(None)
+                        return
+                    # A native provider can answer with prose and no call (a
+                    # small local model that ignores the tool schema). Try the
+                    # legacy JSON text path once instead of ending the turn
+                    # with no action; keep it for the rest of the run.
+                    self.native_enabled = False
             try:
                 for trial in (1, 2):
                     buffer, seen, attempt = "", 0, None

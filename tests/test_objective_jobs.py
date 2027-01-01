@@ -89,6 +89,23 @@ def test_a_broken_plan_cannot_leave_an_objective_running(tmp_path):
     assert not runner.running()
 
 
+def test_retry_checkpoints_keep_their_attempt_label(tmp_path):
+    runner = runner_for(tmp_path / "objectives.json", FakeExecutor(result=("Error", "fallo simulado")))
+
+    async def go():
+        job = await runner.start("prepara el informe")
+        await runner.wait(job.id, 5)
+        assert job.status == FAILED
+        job = await runner.retry(job.id)
+        await runner.wait(job.id, 5)
+        return job
+
+    job = asyncio.run(go())
+    assert job.attempt == 2
+    assert {entry["attempt"] for entry in job.checkpoints} == {1, 2}
+    assert "[i2 " in runner.output(job.id)
+
+
 def test_a_completed_objective_survives_a_reload(tmp_path):
     path = tmp_path / "objectives.json"
     runner = runner_for(path, FakeExecutor())

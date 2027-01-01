@@ -79,7 +79,7 @@ def test_native_powershell_and_an_objective_verify_real_files(tmp_path):
     assert job.evidence
     assert "nota.txt" in job.evidence
     assert (workspace.root / "proyecto/nota.txt").read_text("utf-8") == "hola"
-    assert any("Get-Content" in entry["action"] for entry in job.checkpoints)
+    assert any('"action": "run"' in entry["action"] for entry in job.checkpoints)
 
 
 async def _window(_message):

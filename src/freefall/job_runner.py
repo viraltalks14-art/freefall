@@ -296,6 +296,7 @@ class ObjectiveRunner:
                 job.checkpoints.append(
                     {
                         "at": number(entry.get("at"), 0.0),
+                        "attempt": entry.get("attempt") if isinstance(entry.get("attempt"), int) else 1,
                         "kind": _clean(entry.get("kind"), 40),
                         "action": _clean(entry.get("action"), 300),
                         "outcome": _clean(entry.get("outcome"), 40),
@@ -615,6 +616,7 @@ class ObjectiveRunner:
                 return
             entry = {
                 "at": _now(),
+                "attempt": job.attempt,
                 "kind": _clean(event.get("kind") or "tool", 40),
                 "action": _clean(event.get("action"), 300),
                 "outcome": _clean(event.get("outcome"), 40),
@@ -709,7 +711,8 @@ class ObjectiveRunner:
                 lines.append("últimos puntos de control:")
                 for entry in job.checkpoints[-8:]:
                     lines.append(
-                        f"- [{entry['phase'] or 'executed'}/{entry['outcome']}] {entry['action']}: {entry['detail'][:240]}"
+                        f"- [i{entry.get('attempt', 1)} {entry['phase'] or 'executed'}/{entry['outcome']}] "
+                        f"{entry['action']}: {entry['detail'][:240]}"
                     )
             return "\n".join(lines)
 
@@ -718,7 +721,8 @@ class ObjectiveRunner:
         with self._lock:
             rows = [
                 f"[{time.strftime('%H:%M:%S', time.localtime(entry['at']))}] "
-                f"[{entry['phase'] or 'executed'}/{entry['outcome']}] {entry['action']}: {entry['detail']}"
+                f"[i{entry.get('attempt', 1)} {entry['phase'] or 'executed'}/{entry['outcome']}] "
+                f"{entry['action']}: {entry['detail']}"
                 for entry in job.checkpoints
             ]
             if job.evidence:
@@ -856,7 +860,7 @@ class ObjectiveRunner:
                 elif job.checkpoints:
                     for entry in job.checkpoints[-3:]:
                         lines.append(
-                            f"  {job.id} [{entry['phase'] or 'executed'}/{entry['outcome']}] "
+                            f"  {job.id} [i{entry.get('attempt', 1)} {entry['phase'] or 'executed'}/{entry['outcome']}] "
                             f"{entry['action']}: {entry['detail'][:300]}"
                         )
             return "\n".join(lines)[:12_000]

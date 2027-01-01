@@ -276,6 +276,23 @@ def test_native_tool_refusal_falls_back_to_text_actions(tmp_path):
     assert agent.native_enabled is False
 
 
+def test_native_prose_without_a_call_falls_back_to_text_actions(tmp_path):
+    class ProseOnly(FakeProvider):
+        def __init__(self):
+            super().__init__(script=['{"action":"reply","text":"texto funciona"}\n'])
+            self.supports_tools = True
+
+        async def stream_tools(self, *args, **kwargs):
+            yield "No voy a usar herramientas."
+
+    async def window(_message):
+        return {"ok": True, "elements": []}
+
+    agent = Agent(ProseOnly(), window, tmp_path / "history.jsonl")
+    assert asyncio.run(agent.run("responde algo")) == ("Respuesta", "texto funciona")
+    assert agent.native_enabled is False
+
+
 def test_auto_verification_runs_when_every_plan_step_is_done(tmp_path):
     plan = Plan(tmp_path / "tasks.json")
     plan.begin("prepara el informe")

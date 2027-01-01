@@ -47,7 +47,7 @@ class Model:
 
 
 def verdict(status="verified"):
-    return [{"action": "verdict", "status": status, "evidence": "e"}]
+    return [{"action": "verdict", "status": status, "evidence": "evidencia comprobada"}]
 
 
 def make_window(sent, ctx_for=None):

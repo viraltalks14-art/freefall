@@ -175,7 +175,7 @@ def test_agent_drives_browser_and_checks_report(tmp_path):
             [{"action": "write_file", "path": "informes/r.md", "content": "Precio 99 € https://a.es/"}],
             [{"action": "write_file", "path": "informes/r.md", "content": "Precio 45 € https://a.es/"}],
             [{"action": "done", "summary": "ok"}],
-            [{"action": "verdict", "status": "verified", "evidence": "informe"}],
+            [{"action": "verdict", "status": "verified", "evidence": "informe verificado"}],
         ]
 
         async def stream(self, messages, images=()):

@@ -38,7 +38,7 @@ def acts(sent):
 
 
 def verdict(status):
-    return [{"action": "verdict", "status": status, "evidence": "e"}]
+    return [{"action": "verdict", "status": status, "evidence": "evidencia comprobada"}]
 
 
 def test_multi_step_then_verified_and_remembered(tmp_path):
@@ -95,6 +95,23 @@ def test_strategy_advice_names_failures_and_pending_steps():
     advice = Agent._strategy_advice({"files": 3}, {"run Get-ChildItem": 2}, ["inspeccionar", "liberar"])
     assert "files" in advice and "run Get-ChildItem" in advice
     assert "inspeccionar" in advice and "liberar" in advice
+
+
+def test_a_generic_verdict_is_not_evidence():
+    assert not Agent._specific_evidence("ok")
+    assert not Agent._specific_evidence("e")
+    assert Agent._specific_evidence("el archivo existe")
+
+
+def test_a_generic_verdict_does_not_complete_the_objective():
+    model = Model(
+        [{"action": "done"}],
+        [{"action": "verdict", "status": "verified", "evidence": "ok"}],
+        [{"action": "reply", "text": "no pude verificarlo"}],
+    )
+    (status, text), _ = run(model)
+    assert status == "Respuesta"
+    assert text == "no pude verificarlo"
 
 
 def test_a_new_objective_does_not_inherit_the_previous_plan(tmp_path):

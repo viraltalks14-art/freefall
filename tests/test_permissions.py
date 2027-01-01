@@ -31,7 +31,7 @@ class Model:
 
 
 def verdict(status="verified"):
-    return [{"action": "verdict", "status": status, "evidence": "e"}]
+    return [{"action": "verdict", "status": status, "evidence": "evidencia comprobada"}]
 
 
 def browser(**extra):
@@ -405,7 +405,7 @@ class FlakyModel:
         if self.calls == 3:
             yield json.dumps({"action": "done"}) + "\n"
         else:
-            yield json.dumps({"action": "verdict", "status": "verified", "evidence": "e"}) + "\n"
+            yield json.dumps({"action": "verdict", "status": "verified", "evidence": "evidencia comprobada"}) + "\n"
 
 
 def test_genuine_provider_failures_still_retry():

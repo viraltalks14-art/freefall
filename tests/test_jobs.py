@@ -285,7 +285,7 @@ def test_job_wait_streams_progress_while_it_waits(base, monkeypatch):
     model = Model(
         [{"action": "job_wait", "id": "PLACEHOLDER", "seconds": 5}],
         [{"action": "done"}],
-        [{"action": "verdict", "status": "verified", "evidence": "terminó"}],
+        [{"action": "verdict", "status": "verified", "evidence": "el trabajo terminó"}],
     )
     sent = []
     agent = agent_for(model, ws, sent)
@@ -339,7 +339,7 @@ def test_a_finished_job_is_observed_and_the_objective_verified(base):
 
 def test_agent_verification_excludes_jobs_from_a_previous_objective(base):
     ws, _ = base
-    model = Model([{"action": "done"}], [{"action": "verdict", "status": "verified", "evidence": "nada"}])
+    model = Model([{"action": "done"}], [{"action": "verdict", "status": "verified", "evidence": "nada que hacer"}])
     agent = agent_for(model, ws)
     old = agent.jobs.start("python s.py", "p", 10, "objetivo viejo", task_id="oldtask")
     assert agent.jobs.wait(old.id, 5)

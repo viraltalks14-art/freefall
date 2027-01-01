@@ -81,6 +81,10 @@ in order without asking you again; the batch stops on failure, an unexpected win
 changed. Use wait_for, not wait. Look again only when you need information.
 If an action fails, read the real error, say whether it was temporary, a wrong assumption, a tool problem or a
 permission/resource blocker, and change the tool, arguments or approach. Never repeat an identical failed action.
+A successful read that returns the same result twice is also no progress: stop calling that tool and switch to a
+different capability (`run` for the system, `job_start` for long work, `write_file` for changes, `browser` for sites,
+`plan`/`step` for multi-step work). When a turn produces no verifiable progress, change strategy instead of retrying
+the same observation. If a plan step is blocked, record it as blocked and choose another safe path.
 Record the failed plan step with action step status failed and its evidence; then continue with a different method.
 The desktop execution policy is active: routine work and user-requested local commands run automatically. On Windows,
 `run` executes through native PowerShell as the signed-in user and can use absolute paths on any drive the account
@@ -174,6 +178,20 @@ READ_HEAVY = {
 OBSERVATION_ACTIONS = {"files", "list_files", "project_inspect", "read_file", "recall", "search", "read"}
 NO_PROGRESS_LIMIT = 8
 STRATEGY_AFTER = 4
+MIN_VERIFICATION_EVIDENCE = 12
+GENERIC_EVIDENCE = {
+    "ok",
+    "bien",
+    "hecho",
+    "listo",
+    "nada",
+    "terminado",
+    "done",
+    "verified",
+    "e",
+    "sí",
+    "si",
+}
 TRANSIENT_ERRORS = (OSError, TimeoutError, ConnectionError, ValueError)
 JOURNAL_KEYS = {
     "action",
@@ -930,6 +948,12 @@ class Agent:
             return None  # let the model find another way
         return "Hecho", str(result.get("info") or "Atajo enviado.")
 
+    @staticmethod
+    def _specific_evidence(evidence: str) -> bool:
+        """A verdict needs a concrete observation, not just "ok" or "done"."""
+        text = " ".join(str(evidence or "").split()).strip(" .,:;!¡¿?")
+        return len(text) >= MIN_VERIFICATION_EVIDENCE and text.casefold() not in GENERIC_EVIDENCE
+
     async def verify_objective(self, task: str, started: float, log: list[str]) -> tuple[str, str]:
         """Fresh, evidence-based check of the whole objective.
 
@@ -974,6 +998,8 @@ class Agent:
         evidence = str(verdict.get("evidence") or "").strip()
         status = verdict.get("status")
         if status == "verified" and evidence:
+            if not self._specific_evidence(evidence):
+                return "partial", f"El verificador no aportó evidencia concreta: {evidence[:200]}"
             with contextlib.suppress(OSError, ValueError):
                 self.journal.record("objective", "verify", "verified", evidence, evidence=True, phase="verified")
             return "verified", evidence

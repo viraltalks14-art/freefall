@@ -299,14 +299,14 @@ def test_auto_verification_runs_when_every_plan_step_is_done(tmp_path):
     plan.set("a||crear el informe", "prepara el informe", "el informe existe")
     plan.update("a", "done", "creado", True)
     model = FakeProvider(
-        script=["", json.dumps({"action": "verdict", "status": "verified", "evidence": "existe"}) + "\n"]
+        script=["", json.dumps({"action": "verdict", "status": "verified", "evidence": "el archivo existe"}) + "\n"]
     )
 
     async def window(_message):
         return {"ok": True, "elements": []}
 
     agent = Agent(model, window, tmp_path / "history.jsonl", plan=plan)
-    assert asyncio.run(agent.run("prepara el informe")) == ("Completado y verificado", "existe")
+    assert asyncio.run(agent.run("prepara el informe")) == ("Completado y verificado", "el archivo existe")
 
 
 def test_partial_verification_adds_a_continuation_step_then_can_finish(tmp_path):

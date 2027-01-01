@@ -165,7 +165,7 @@ class PolicyAndAgentTests(Base):
                 {"action": "run", "command": "python a.py", "folder": "p"},
             ],
             [{"action": "remember", "key": "a.py", "text": "imprime 42"}, {"action": "done", "summary": "ok"}],
-            [{"action": "verdict", "status": "verified", "evidence": "salida 42"}],
+            [{"action": "verdict", "status": "verified", "evidence": "salida del comando: 42"}],
         )
         status, _ = asyncio.run(self.agent(model).run("crea y prueba a.py"))
         self.assertEqual(status, "Completado y verificado")
@@ -191,7 +191,7 @@ class PolicyAndAgentTests(Base):
             [write("exit(2)"), run],
             [write("print('bien')"), run],
             [{"action": "done", "summary": "ok"}],
-            [{"action": "verdict", "status": "verified", "evidence": "bien"}],
+            [{"action": "verdict", "status": "verified", "evidence": "resultado correcto"}],
         )
         status, _ = asyncio.run(self.agent(model).run("arregla"))
         self.assertEqual(status, "Completado y verificado")
@@ -245,7 +245,8 @@ class PlanTests(Base):
             ]
 
         second = Model(
-            step("a") + step("b") + [done], [{"action": "verdict", "status": "verified", "evidence": "ambos"}]
+            step("a") + step("b") + [done],
+            [{"action": "verdict", "status": "verified", "evidence": "ambos pasos verificados"}],
         )
         status, _ = asyncio.run(agent(second).run("continúa"))
         self.assertEqual(status, "Completado y verificado")
@@ -262,7 +263,7 @@ class SourceTests(Base):
             [report("https://inventada.example")],
             [report("https://real.example/precios")],
             [{"action": "done", "summary": "ok"}],
-            [{"action": "verdict", "status": "verified", "evidence": "informe"}],
+            [{"action": "verdict", "status": "verified", "evidence": "informe verificado"}],
         )
         with mock.patch("freefall.web.read", return_value="Plan básico 9 €"):
             status, _ = asyncio.run(self.agent(model).run("analiza precios"))

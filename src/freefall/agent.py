@@ -260,6 +260,7 @@ class Agent:
         self.task_id = ""  # scope of this objective for job evidence
         self.resume_note = ""
         self.recovery_note = ""  # prior attempt's real failure, set by a background job
+        self.banned_actions: set[str] = set()  # exact calls that failed in an earlier attempt
         self.start_free: int | None = None
         self.native_enabled = is_native(provider)
         self.native_history: list[Message] = []
@@ -1129,6 +1130,12 @@ class Agent:
                         bad = problem
                         continue  # other safe actions of the batch can still run
                     signature = json.dumps(strip_metadata(a), sort_keys=True, ensure_ascii=False)
+                    if signature in self.banned_actions:
+                        log.append(
+                            f"{signature[:200]} -> NO REPETIDO: ya falló en un intento anterior; usa otro método"
+                        )
+                        bad = "la misma acción falló en un intento anterior"
+                        break
                     if failures.get(signature, 0) >= 2:
                         log.append(f"{signature[:200]} -> NO REPETIDO: ya falló dos veces; usa otro método")
                         bad = "la misma acción falló repetidamente"
@@ -1476,6 +1483,7 @@ async def serve() -> None:
             objectives=None,  # no recursive objective jobs from a background objective
         )
         executor.recovery_note = objectives.recovery_context(job)
+        executor.banned_actions = set(objectives.failed_actions(job))
         return executor
 
     def send_jobs() -> None:
@@ -1500,6 +1508,9 @@ async def serve() -> None:
         send({"type": "provider", "ok": True})
     except Exception as e:
         send({"type": "provider", "ok": False, "msg": str(e)})
+    with contextlib.suppress(Exception):
+        for _job in await objectives.resume_interrupted():
+            send({"type": "jobs", "jobs": objectives.snapshot()})
     try:
         while True:
             message = await tasks.get()

@@ -331,7 +331,17 @@ partial class App : Form {
       text += "\r\nPlan:";
       foreach (var raw in (IList)plan["steps"]) {
         var step = raw as Dict;
-        if (step != null) text += "\r\n- [" + Str(step, "status") + "] " + Str(step, "id") + ": " + Str(step, "what");
+        if (step != null) {
+          text += "\r\n- [" + Str(step, "status") + "] " + Str(step, "id") + ": " + Str(step, "what");
+          if (Str(step, "error") != "") text += " (fallo: " + Str(step, "error") + ")";
+        }
+      }
+    }
+    if (job.ContainsKey("checkpoints") && job["checkpoints"] is IList) {
+      text += "\r\nActividad:";
+      foreach (var raw in (IList)job["checkpoints"]) {
+        var entry = raw as Dict;
+        if (entry != null) text += "\r\n- " + Str(entry, "phase") + "/" + Str(entry, "outcome") + ": " + Cut(Str(entry, "detail"), 180);
       }
     }
     Say(text);

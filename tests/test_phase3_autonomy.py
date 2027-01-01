@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 
@@ -231,3 +232,90 @@ def test_command_job_notices_are_task_scoped(tmp_path):
     b = runner.poll_events(task_id="task-b")
     assert [event["text"] for event in a] == ["aviso A"]
     assert [event["text"] for event in b] == ["aviso B"]
+
+
+def test_interrupted_jobs_are_restored_within_the_retry_bound(tmp_path):
+    path = tmp_path / "objectives.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "jobs": [
+                    {
+                        "id": "orestore",
+                        "objective": "termina el informe",
+                        "status": "running",
+                        "created": time.time() - 30,
+                        "started": time.time() - 20,
+                        "task_id": "task-r",
+                        "attempt": 1,
+                        "max_attempts": 2,
+                        "plan": {
+                            "goal": "termina el informe",
+                            "steps": [{"id": "a", "what": "escribir", "status": "pending", "deps": []}],
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    executor = RecordingExecutor("restore")
+    runner = ObjectiveRunner(path, lambda _job: executor, poll=0.01)
+
+    async def go():
+        resumed = await runner.resume_interrupted()
+        assert len(resumed) == 1
+        await runner.wait(resumed[0].id, 5)
+        return runner.get("orestore")
+
+    job = asyncio.run(go())
+    assert job.status == COMPLETED
+    assert job.attempt == 2
+    assert job.plan["current"] == "a"
+
+
+def test_nontransient_failed_actions_are_not_repeated(tmp_path):
+    class Failing(RecordingExecutor):
+        async def run(self, objective, *, task_id="", retry=False):
+            if self.on_progress:
+                self.on_progress(
+                    {
+                        "kind": "tool",
+                        "action": '{"action":"run","command":"locked"}',
+                        "outcome": "FALLO",
+                        "phase": "failed",
+                        "detail": "permiso denegado",
+                    }
+                )
+            return await super().run(objective, task_id=task_id, retry=retry)
+
+    failing = Failing("failed", result=("Error", "permiso denegado"))
+    runner = ObjectiveRunner(tmp_path / "objectives.json", lambda _job: failing, poll=0.01)
+
+    async def go():
+        job = await runner.start("usa la carpeta bloqueada", max_attempts=2)
+        await runner.wait(job.id, 5)
+        return job
+
+    job = asyncio.run(go())
+    assert runner.failed_actions(job) == ['{"action":"run","command":"locked"}']
+    assert "permiso denegado" in runner.recovery_context(job)
+
+
+def test_cancellation_is_checked_before_a_tool_executes(tmp_path):
+    from freefall.agent import Agent
+
+    workspace = Workspace(tmp_path)
+
+    async def window(_message):
+        return {"ok": True}
+
+    class Model:
+        async def stream(self, messages, images=()):
+            return
+            yield
+
+    agent = Agent(Model(), window, workspace=workspace, active=lambda: False)
+    outcome, text = asyncio.run(agent.local({"action": "write_file", "path": "no.txt", "content": "x"}, False))
+    assert outcome == "fail" and "detenido" in text
+    assert not (tmp_path / "no.txt").exists()

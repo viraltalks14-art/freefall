@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .recovery import classify_failure
 from .redact import redact
 from .storage import atomic_write_json, file_lock
 from .typed_text import scrub
@@ -357,12 +358,16 @@ class ObjectiveRunner:
                     "recoveries": entry.get("recoveries") if isinstance(entry.get("recoveries"), int) else 0,
                 }
             )
+        done = {step["id"] for step in steps if step["status"] == "done"}
+        ready = [
+            step["id"] for step in steps if step["status"] == "pending" and all(dep in done for dep in step["deps"])
+        ]
         return {
             "request": _clean(raw.get("request"), MAX_OBJECTIVE),
             "goal": _clean(raw.get("goal"), MAX_OBJECTIVE),
             "criteria": [_clean(item, 240) for item in (raw.get("criteria") or [])[:12] if isinstance(item, str)],
-            "current": _clean(raw.get("current"), 40),
-            "ready": [x for x in (raw.get("ready") or [])[:12] if isinstance(x, str)],
+            "current": _clean(raw.get("current"), 40) or (ready[0] if ready else ""),
+            "ready": [x for x in (raw.get("ready") or ready)[:12] if isinstance(x, str)],
             "pending": [x for x in (raw.get("pending") or [])[:MAX_PLAN_STEPS] if isinstance(x, str)],
             "completed": [x for x in (raw.get("completed") or [])[:MAX_PLAN_STEPS] if isinstance(x, str)],
             "blocked": [x for x in (raw.get("blocked") or [])[:MAX_PLAN_STEPS] if isinstance(x, str)],
@@ -651,6 +656,18 @@ class ObjectiveRunner:
         """Explicitly resume a recovered job; never bypasses a retry bound."""
         return await self.retry(job_id)
 
+    async def resume_interrupted(self) -> list[ObjectiveJob]:
+        """Restore interrupted work after a restart, within the retry bound."""
+        resumed = []
+        for job in self.recover():
+            if job.attempt >= job.max_attempts:
+                continue
+            try:
+                resumed.append(await self.resume(job.id))
+            except (RuntimeError, ValueError):
+                continue
+        return resumed
+
     def status(self, job_id: str) -> str:
         job = self._get(job_id)
         with self._lock:
@@ -867,6 +884,21 @@ class ObjectiveRunner:
             "recovery": job.recovery[-3:],
             "checkpoints": job.checkpoints[-8:],
         }
+
+    def failed_actions(self, job: ObjectiveJob) -> list[str]:
+        """Actions that failed before and must not be repeated unchanged."""
+        with self._lock:
+            banned = []
+            for entry in job.checkpoints:
+                if entry.get("phase") not in ("failed", "blocked"):
+                    continue
+                detail = entry.get("detail") or ""
+                if classify_failure(detail) == "transient":
+                    continue
+                action = entry.get("action") or ""
+                if action and action not in banned:
+                    banned.append(action)
+            return banned[-20:]
 
     def recovery_context(self, job: ObjectiveJob) -> str:
         """What failed before, so a resumed executor must choose a different method."""

@@ -62,6 +62,23 @@ def test_done_is_not_trusted_without_verification():
     assert run(model)[0][0] == "Completado parcialmente"
 
 
+def test_repeating_a_successful_observation_is_not_progress():
+    model = Model(*([[{"action": "files"}]] * 20))
+    (status, text), _ = run(model)
+    assert status == "Completado parcialmente"
+    assert "sin progreso" in text
+    assert len(model.seen) <= 10
+    assert "mismo resultado" in model.seen[-1][1].content
+
+
+def test_a_batch_stops_repeating_the_same_observation():
+    model = Model(*([[{"action": "files"}] * 20] * 12))
+    (status, text), sent = run(model)
+    assert status == "Completado parcialmente"
+    assert "sin progreso" in text
+    assert acts(sent).count("files") <= 18
+
+
 def test_a_new_objective_does_not_inherit_the_previous_plan(tmp_path):
     plan = Plan(tmp_path / "tasks.json")
     plan.begin("instala la aplicación")

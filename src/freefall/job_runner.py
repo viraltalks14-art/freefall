@@ -394,7 +394,12 @@ class ObjectiveRunner:
         executor = self._executors.get(job.id)
         if executor is None:
             return False
-        fresh = plan_snapshot(getattr(executor, "steps", None))
+        try:
+            fresh = plan_snapshot(getattr(executor, "steps", None))
+        except Exception:
+            # A broken executor must not leave the job RUNNING forever or
+            # break a progress callback: the plan is optional state.
+            return False
         if fresh:
             job.plan = fresh
             return True

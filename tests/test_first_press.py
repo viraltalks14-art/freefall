@@ -190,7 +190,9 @@ def test_another_first_line_is_checked_as_before():
     brain, d = brain_with_table(["press #2\n", 'done "ok"\n'], FIELD, SEARCH, ACTIONS)
     result = asyncio.run(brain.run(TASK))
     press = first_line(result, "press #2")
-    assert press.extra["verdict"] == "allow" and press.extra["risk_ms"] >= 40
+    # The 50 ms fake decision can round down on Windows' 15.6 ms timer; the
+    # asked sequence below is the real proof that this line was not prefetched.
+    assert press.extra["verdict"] == "allow" and press.extra["risk_ms"] >= 20
     asked = [c["text"].splitlines()[0] for c in risk_calls(d)]
     assert asked == ["Proposed action: press #3", "Proposed action: press #2"]
 

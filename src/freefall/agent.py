@@ -168,6 +168,10 @@ READ_HEAVY = {
     "objective_status",
     "objective_wait",
 }
+# Repeating one of these with the same result means the model has learned
+# nothing new. It is not progress, even though the tool call succeeded: a
+# small model can otherwise loop on `files` until MAX_STEPS.
+OBSERVATION_ACTIONS = {"files", "list_files", "project_inspect", "read_file", "recall", "search", "read"}
 NO_PROGRESS_LIMIT = 8
 TRANSIENT_ERRORS = (OSError, TimeoutError, ConnectionError, ValueError)
 JOURNAL_KEYS = {
@@ -995,6 +999,18 @@ class Agent:
             self.steps.unblock()  # only the user's own words reach here
         self.planned = bool(self.steps.data.get("steps"))
         failures: dict[str, int] = {}  # identical action -> times it failed
+        observations: dict[str, int] = {}  # action + result -> times it was seen
+
+        def observation_is_new(kind: str, signature: str, result: object) -> bool:
+            """True only when a read/inspection result is new information."""
+            if kind not in OBSERVATION_ACTIONS:
+                return True
+            key = f"{signature}\x00{clip(str(result), 600)}"
+            observations[key] = observations.get(key, 0) + 1
+            if observations[key] == 2:
+                log.append("La misma consulta devolvió el mismo resultado; no cuenta como progreso.")
+            return observations[key] == 1
+
         model_errors = stall = bad_turns = auto_verify_tries = 0
         unrecovered = ""  # a malformed action that no later valid action fixed
         for _ in range(MAX_STEPS):
@@ -1050,6 +1066,7 @@ class Agent:
                 async for a in actions:
                     count += 1
                     kind = a.get("action")
+                    signature = json.dumps(strip_metadata(a), sort_keys=True, ensure_ascii=False)
                     if not self.active():
                         return "Detenido", "Control del escritorio desactivado."
                     if blocked_reason and kind in INPUT_ACTIONS:
@@ -1132,7 +1149,6 @@ class Agent:
                             return "Error", problem
                         bad = problem
                         continue  # other safe actions of the batch can still run
-                    signature = json.dumps(strip_metadata(a), sort_keys=True, ensure_ascii=False)
                     if signature in self.banned_actions:
                         log.append(
                             f"{signature[:200]} -> NO REPETIDO: ya falló en un intento anterior; usa otro método"
@@ -1183,7 +1199,11 @@ class Agent:
                             unrecovered = ""
                         if kind not in ("plan", "step", "remember", "forget", "job_start", "job_retry", *MONITOR):
                             self.worked = True
-                        meaningful = meaningful or kind not in MONITOR
+                        if kind not in MONITOR:
+                            new_information = observation_is_new(kind, signature, text)
+                            meaningful = new_information or meaningful
+                            if kind in OBSERVATION_ACTIONS and not new_information:
+                                break  # do not replay the same batch of identical reads
                         if kind == "write_file":
                             failures.clear()  # the code changed: the same test may run again
                             if tainted:
@@ -1259,7 +1279,9 @@ class Agent:
                     acted = True
                     ran_turn = True
                     self.worked = self.worked or bool(result.get("ok"))
-                    meaningful = meaningful or bool(result.get("ok"))
+                    new_information = bool(result.get("ok")) and observation_is_new(kind, signature, info)
+                    meaningful = meaningful or new_information
+                    repeat_observation = result.get("ok") and kind in OBSERVATION_ACTIONS and not new_information
                     label = "ok" if result.get("ok") else "FALLO"
                     if not result.get("ok"):
                         failure = classify_failure(info)
@@ -1277,6 +1299,8 @@ class Agent:
                         unrecovered = ""
                     else:
                         failures[signature] = failures.get(signature, 0) + 1
+                    if repeat_observation:
+                        break  # the same screen listing twice in one batch is a loop
                     if not result.get("ok") or (kind == "open" and "no apareció" in info):
                         break
                     changed = (
@@ -1300,7 +1324,8 @@ class Agent:
                 else:
                     if not text.startswith("FALLO"):
                         self.worked = True
-                        meaningful = True
+                        sig = json.dumps(strip_metadata(a), sort_keys=True, ensure_ascii=False)
+                        meaningful = observation_is_new(str(a.get("action")), sig, text) or meaningful
                         unrecovered = ""
                         if a.get("url"):
                             self.steps.add_text(str(a["url"]), text)

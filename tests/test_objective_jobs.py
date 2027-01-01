@@ -71,6 +71,24 @@ def test_an_objective_runs_in_the_background_and_completes_with_evidence(tmp_pat
     assert json.loads((tmp_path / "objectives.json").read_text())["jobs"][0]["status"] == COMPLETED
 
 
+def test_a_broken_plan_cannot_leave_an_objective_running(tmp_path):
+    class BrokenPlan(FakeExecutor):
+        @property
+        def steps(self):
+            raise RuntimeError("plan corrupto")
+
+    runner = runner_for(tmp_path / "objectives.json", BrokenPlan())
+
+    async def go():
+        job = await runner.start("prepara el informe")
+        await runner.wait(job.id, 5)
+        return job
+
+    job = asyncio.run(go())
+    assert job.status == COMPLETED
+    assert not runner.running()
+
+
 def test_a_completed_objective_survives_a_reload(tmp_path):
     path = tmp_path / "objectives.json"
     runner = runner_for(path, FakeExecutor())

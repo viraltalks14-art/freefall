@@ -403,15 +403,24 @@ mod tests {
     fn a_slow_answer_keeps_calling_idle_until_it_comes() {
         // public #2555: the terminal question used to block in read_line, so
         // nothing read the brain socket and its keepalive closed the session.
+        // The answer is withheld until two idle calls have happened, so the
+        // assertion does not depend on how loaded the runner is.
         let (tx, rx) = channel();
+        let (release, wait) = channel();
         let answer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
             tx.send(Some("\n".to_string())).unwrap();
         });
         let mut idles = 0;
-        assert_eq!(wait_for_answer(&rx, &mut || idles += 1).as_deref(), Some("\n"));
+        let got = wait_for_answer(&rx, &mut || {
+            idles += 1;
+            if idles == 2 {
+                let _ = release.send(());
+            }
+        });
         answer.join().unwrap();
-        assert!(idles >= 4, "idle ran {idles} times in 400 ms");
+        assert_eq!(got.as_deref(), Some("\n"));
+        assert!(idles >= 2, "idle ran {idles} times while the answer was withheld");
         // The reader thread gone without an answer: no one answered.
         let (tx, rx) = channel::<Option<String>>();
         drop(tx);

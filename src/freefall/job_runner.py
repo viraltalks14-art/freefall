@@ -36,6 +36,7 @@ MAX_CHECKPOINTS = 80
 MAX_EVENTS = 100
 MAX_ATTEMPT_RECORDS = 12
 MAX_DETAIL = 1200
+MAX_PLAN_STEPS = 40
 DEFAULT_WAIT = 30.0
 
 
@@ -72,6 +73,8 @@ class ObjectiveJob:
     checkpoints: list[dict] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
     attempts: list[dict] = field(default_factory=list)
+    recovery: list[dict] = field(default_factory=list)
+    plan: dict = field(default_factory=dict)
 
     @property
     def active(self) -> bool:
@@ -123,7 +126,52 @@ class ObjectiveJob:
             "checkpoints": self.checkpoints[-MAX_CHECKPOINTS:],
             "events": self.events[-MAX_EVENTS:],
             "attempts": self.attempts[-MAX_ATTEMPT_RECORDS:],
+            "recovery": self.recovery[-8:],
+            "plan": self.plan,
         }
+
+
+def plan_snapshot(plan) -> dict:
+    """A bounded, restart-safe view of the executor's persistent plan."""
+    try:
+        data = plan.data
+    except (AttributeError, TypeError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("steps"), dict):
+        return {}
+    steps = []
+    for key, step in list(data["steps"].items())[:MAX_PLAN_STEPS]:
+        if not isinstance(key, str) or not isinstance(step, dict):
+            continue
+        status = step.get("status")
+        if status not in ("pending", "done", "blocked"):
+            status = "pending"
+        steps.append(
+            {
+                "id": _clean(key, 40),
+                "what": _clean(step.get("what"), 300),
+                "status": status,
+                "deps": [_clean(dep, 40) for dep in (step.get("deps") or []) if isinstance(dep, str)][:12],
+                "evidence": _clean(step.get("evidence"), 500),
+                "error": _clean(step.get("error"), 500),
+                "fails": step.get("fails") if isinstance(step.get("fails"), int) else 0,
+                "recoveries": step.get("recoveries") if isinstance(step.get("recoveries"), int) else 0,
+            }
+        )
+    done = {step["id"] for step in steps if step["status"] == "done"}
+    ready = [step["id"] for step in steps if step["status"] == "pending" and all(dep in done for dep in step["deps"])]
+    return {
+        "request": _clean(data.get("request"), MAX_OBJECTIVE),
+        "goal": _clean(data.get("goal"), MAX_OBJECTIVE),
+        "criteria": [_clean(item, 240) for item in (data.get("criteria") or [])[:12] if isinstance(item, str)],
+        "current": ready[0] if ready else "",
+        "ready": ready[:12],
+        "pending": [step["id"] for step in steps if step["status"] != "done"][:MAX_PLAN_STEPS],
+        "completed": [step["id"] for step in steps if step["status"] == "done"][:MAX_PLAN_STEPS],
+        "blocked": [step["id"] for step in steps if step["status"] == "blocked"][:MAX_PLAN_STEPS],
+        "steps": steps,
+        "updated": _clean(data.get("updated"), 64),
+    }
 
 
 class ObjectiveRunner:
@@ -137,6 +185,8 @@ class ObjectiveRunner:
         self._jobs: dict[str, ObjectiveJob] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._events: list[dict] = []
+        self._executors: dict[str, object] = {}
+        self.on_change = None
         self._closing = False
         base = self.path.parent if self.path else Path.home() / ".freefall"
         self.root = base / "objective-jobs"
@@ -272,17 +322,78 @@ class ObjectiveRunner:
                         "text": _clean(entry.get("text"), 1200),
                     }
                 )
+        for entry in (item.get("recovery") or [])[-8:]:
+            if isinstance(entry, dict):
+                job.recovery.append(
+                    {
+                        "at": number(entry.get("at"), 0.0),
+                        "attempt": entry.get("attempt") if isinstance(entry.get("attempt"), int) else 1,
+                        "error": _clean(entry.get("error"), 1200),
+                    }
+                )
+        job.plan = self._plan_from_json(item.get("plan"))
         return job
 
+    @staticmethod
+    def _plan_from_json(raw: object) -> dict:
+        if not isinstance(raw, dict) or not isinstance(raw.get("steps"), list):
+            return {}
+        steps = []
+        for entry in raw["steps"][:MAX_PLAN_STEPS]:
+            if not isinstance(entry, dict):
+                continue
+            status = entry.get("status")
+            if status not in ("pending", "done", "blocked"):
+                status = "pending"
+            steps.append(
+                {
+                    "id": _clean(entry.get("id"), 40),
+                    "what": _clean(entry.get("what"), 300),
+                    "status": status,
+                    "deps": [_clean(dep, 40) for dep in (entry.get("deps") or []) if isinstance(dep, str)][:12],
+                    "evidence": _clean(entry.get("evidence"), 500),
+                    "error": _clean(entry.get("error"), 500),
+                    "fails": entry.get("fails") if isinstance(entry.get("fails"), int) else 0,
+                    "recoveries": entry.get("recoveries") if isinstance(entry.get("recoveries"), int) else 0,
+                }
+            )
+        return {
+            "request": _clean(raw.get("request"), MAX_OBJECTIVE),
+            "goal": _clean(raw.get("goal"), MAX_OBJECTIVE),
+            "criteria": [_clean(item, 240) for item in (raw.get("criteria") or [])[:12] if isinstance(item, str)],
+            "current": _clean(raw.get("current"), 40),
+            "ready": [x for x in (raw.get("ready") or [])[:12] if isinstance(x, str)],
+            "pending": [x for x in (raw.get("pending") or [])[:MAX_PLAN_STEPS] if isinstance(x, str)],
+            "completed": [x for x in (raw.get("completed") or [])[:MAX_PLAN_STEPS] if isinstance(x, str)],
+            "blocked": [x for x in (raw.get("blocked") or [])[:MAX_PLAN_STEPS] if isinstance(x, str)],
+            "steps": steps,
+            "updated": _clean(raw.get("updated"), 64),
+        }
+
     def _save_locked(self) -> None:
-        if not self.path:
-            return
-        self._prune_locked()
-        jobs = [job.to_json() for job in self._ordered()[-self.max_jobs :]]
-        try:
-            atomic_write_json(self.path, {"version": 1, "jobs": jobs})
-        except (OSError, ValueError):
-            pass
+        if self.path:
+            self._prune_locked()
+            jobs = [job.to_json() for job in self._ordered()[-self.max_jobs :]]
+            try:
+                atomic_write_json(self.path, {"version": 2, "jobs": jobs})
+            except (OSError, ValueError):
+                pass
+        callback = self.on_change
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                pass  # a UI notification must never break a job
+
+    def _refresh_plan(self, job: ObjectiveJob) -> bool:
+        executor = self._executors.get(job.id)
+        if executor is None:
+            return False
+        fresh = plan_snapshot(getattr(executor, "steps", None))
+        if fresh:
+            job.plan = fresh
+            return True
+        return False
 
     def _ordered(self) -> list[ObjectiveJob]:
         return sorted(self._jobs.values(), key=lambda job: job.created)
@@ -388,8 +499,10 @@ class ObjectiveRunner:
             executor = self.factory(job)
             if executor is None:
                 raise ValueError("no se pudo crear el ejecutor del objetivo")
+            self._executors[job.id] = executor
             if hasattr(executor, "on_progress"):
                 executor.on_progress = lambda event: self._checkpoint(job, event)
+            self._refresh_plan(job)
             result = self._call_executor(executor, job)
             if inspect.isawaitable(result):
                 result = await result
@@ -406,6 +519,7 @@ class ObjectiveRunner:
                 job.ended = _now()
                 self._record_attempt(job, began, job.status, job.note)
                 self._save_locked()
+            self._executors.pop(job.id, None)
             if executor is not None:
                 jobs = getattr(executor, "jobs", None)
                 if jobs is not None:
@@ -415,7 +529,10 @@ class ObjectiveRunner:
                         pass
             return
         except Exception as exc:
+            self._executors.pop(job.id, None)
             result = ("Error", f"{type(exc).__name__}: {str(exc)[:300]}")
+        self._refresh_plan(job)
+        self._executors.pop(job.id, None)
         status, text = self._normalise_result(result)
         if status == COMPLETED and not text.strip():
             status, text = EXECUTED, "el ejecutor no aportó evidencia verificable"
@@ -493,6 +610,7 @@ class ObjectiveRunner:
             job.checkpoints.append(entry)
             job.checkpoints = job.checkpoints[-MAX_CHECKPOINTS:]
             job.updated = _now()
+            self._refresh_plan(job)
             if entry["phase"] in ("verified", "failed", "blocked") or entry["outcome"] in (
                 "BLOQUEADO",
                 "ERROR TÉCNICO",
@@ -545,8 +663,19 @@ class ObjectiveRunner:
             ]
             if job.evidence:
                 lines.append(f"evidencia verificada: {job.evidence[:1200]}")
+            plan = job.plan or {}
+            if plan:
+                lines.append(
+                    f"plan: {len(plan.get('completed') or [])} completados, "
+                    f"{len(plan.get('pending') or [])} pendientes"
+                    + (f"; paso actual: {plan.get('current')}" if plan.get("current") else "")
+                )
             if job.error:
                 lines.append(f"error: {job.error}")
+            if job.recovery:
+                lines.append("historial de recuperación:")
+                for entry in job.recovery[-3:]:
+                    lines.append(f"- intento {entry.get('attempt')}: {entry.get('error', '')[:240]}")
             if job.note and job.note not in (job.error, "completado y verificado"):
                 lines.append(f"nota: {job.note}")
             if job.checkpoints:
@@ -624,6 +753,12 @@ class ObjectiveRunner:
                 raise ValueError(f"el trabajo {job.id} no se puede reanudar ({job.status})")
             if job.attempt >= job.max_attempts:
                 raise ValueError(f"el trabajo {job.id} ya alcanzó {job.max_attempts} intentos")
+            previous = job.error
+            if not previous and job.attempts:
+                previous = str(job.attempts[-1].get("text") or "")
+            if previous:
+                job.recovery.append({"at": _now(), "attempt": job.attempt, "error": _clean(previous, 1200)})
+                job.recovery = job.recovery[-8:]
             job.attempt += 1
             job.status = PLANNED
             job.ended = None
@@ -699,18 +834,80 @@ class ObjectiveRunner:
                         )
             return "\n".join(lines)[:12_000]
 
+    def snapshot(self, task_id: str | None = None) -> list[dict]:
+        """Structured job state for the desktop UI."""
+        with self._lock:
+            return [self._ui(job) for job in self._visible(self._ordered(), task_id)]
+
+    @staticmethod
+    def _ui(job: ObjectiveJob) -> dict:
+        plan = job.plan or {}
+        total = len(plan.get("steps") or [])
+        completed = len(plan.get("completed") or [])
+        return {
+            "id": job.id,
+            "objective": job.objective[:500],
+            "name": job.name[:120],
+            "status": job.status,
+            "active": job.active,
+            "resumable": job.status in RETRYABLE,
+            "attempt": job.attempt,
+            "max_attempts": job.max_attempts,
+            "created": job.created,
+            "updated": job.updated,
+            "progress": f"{completed}/{total}" if total else "",
+            "current": plan.get("current", ""),
+            "pending": plan.get("pending", [])[:12],
+            "completed": plan.get("completed", [])[:12],
+            "blocked": plan.get("blocked", [])[:12],
+            "plan": plan,
+            "evidence": job.evidence[:1200],
+            "note": job.note[:400],
+            "error": job.error[:800],
+            "recovery": job.recovery[-3:],
+            "checkpoints": job.checkpoints[-8:],
+        }
+
+    def recovery_context(self, job: ObjectiveJob) -> str:
+        """What failed before, so a resumed executor must choose a different method."""
+        with self._lock:
+            parts = []
+            if job.error:
+                parts.append(f"error actual: {job.error}")
+            for entry in job.attempts[-2:]:
+                if entry.get("status") in (FAILED, INTERRUPTED) or entry.get("text"):
+                    parts.append(f"intento {entry.get('attempt')} ({entry.get('status')}): {entry.get('text')}")
+            for entry in job.recovery[-3:]:
+                parts.append(f"intento {entry.get('attempt')}: {entry.get('error')}")
+            for entry in job.checkpoints:
+                if entry.get("phase") in ("failed", "blocked") or entry.get("outcome") in (
+                    "FALLO",
+                    "BLOQUEADO",
+                    "ERROR TÉCNICO",
+                ):
+                    parts.append(f"{entry.get('action')}: {entry.get('detail')}")
+            for step in (job.plan or {}).get("steps", []):
+                if step.get("status") == "blocked" or step.get("error"):
+                    parts.append(
+                        f"paso {step.get('id')} ({step.get('status')}): {step.get('error') or step.get('evidence')}"
+                    )
+            return "\n".join(dict.fromkeys(part for part in parts if part))[:4000]
+
     def resumable(self) -> list[ObjectiveJob]:
         with self._lock:
             return [job for job in self._ordered() if job.status in RETRYABLE]
 
     def poll_events(self, task_id: str | None = None) -> list[dict]:
+        """Consume only this task's events; another task keeps its own queue."""
         with self._lock:
-            events, self._events = self._events, []
             if not task_id:
+                events, self._events = self._events, []
                 return events
-            return [
-                event
-                for event in events
-                if event.get("task_id") in ("", task_id)
-                or (self._jobs.get(event.get("id")) is not None and self._jobs[event["id"]].active)
-            ]
+            mine, kept = [], []
+            for event in self._events:
+                if event.get("task_id") in ("", task_id):
+                    mine.append(event)
+                else:
+                    kept.append(event)
+            self._events = kept[-MAX_EVENTS:]
+            return mine

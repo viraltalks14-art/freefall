@@ -303,7 +303,7 @@ def test_objective_runner_drives_a_real_agent_and_persists_its_state(tmp_path):
     assert (workspace.root / "nota.txt").read_text("utf-8") == "hola"
     assert (runner.job_dir(job.id) / "tasks.json").exists()
     assert (runner.job_dir(job.id) / "journal.json").exists()
-    assert "nota.txt existe" in job.evidence
+    assert "archivo verificado" in job.evidence and "nota.txt" in job.evidence
 
 
 def test_closing_freefall_interrupts_a_running_objective_and_persists_it(tmp_path):

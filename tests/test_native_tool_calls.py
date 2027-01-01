@@ -316,7 +316,9 @@ def test_partial_verification_adds_a_continuation_step_then_can_finish(tmp_path)
         return {"ok": True, "elements": []}
 
     agent = Agent(model, window, tmp_path / "history.jsonl", plan=plan, workspace=Workspace(tmp_path))
-    assert asyncio.run(agent.run("prepara el informe")) == ("Completado y verificado", "informe.txt existe")
+    status, evidence = asyncio.run(agent.run("prepara el informe"))
+    assert status == "Completado y verificado"
+    assert "archivo verificado" in evidence and "informe.txt" in evidence
     assert "fix1" in plan.data["steps"] and plan.data["steps"]["fix1"]["status"] == "done"
 
 

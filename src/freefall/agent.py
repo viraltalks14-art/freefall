@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import uuid
@@ -22,9 +23,11 @@ from .actions import DESKTOP_ACTIONS, LOCAL_ACTIONS, unsupported, validate
 from .memory import Memory
 from .browser import Browser
 from .plan import Plan
+from .recovery import advice, classify_failure
 from .risk import HIGH, classify, injected
 from .toolcalls import action_from_call, assistant_message, is_native, strip_metadata, tool_result_message, tool_specs
 from .types import Frame, Message, ToolCall
+from .verification import verify as verify_local
 from .workspace import Workspace
 
 MAX_STEPS = 60
@@ -256,6 +259,8 @@ class Agent:
         self.on_progress = on_progress  # optional checkpoint sink for a background job
         self.task_id = ""  # scope of this objective for job evidence
         self.resume_note = ""
+        self.recovery_note = ""  # prior attempt's real failure, set by a background job
+        self.start_free: int | None = None
         self.native_enabled = is_native(provider)
         self.native_history: list[Message] = []
         self._native_turn_calls: list[ToolCall] = []
@@ -624,6 +629,8 @@ class Agent:
             text = policy.notice_text(decision)
             await self.notify("error" if decision.outcome == policy.ERROR else "blocked", text, a)
             return decision.outcome, text
+        if not self.active():
+            return "fail", "detenido antes de ejecutar la herramienta"
         kind, ws = a["action"], self.workspace
         if kind == "job_wait":
             try:
@@ -914,6 +921,21 @@ class Agent:
         Returns ("verified" | "partial" | "failed" | "error", evidence). The
         caller decides whether a partial result gets a continuation plan.
         """
+        local = verify_local(
+            task,
+            self.workspace,
+            started=started,
+            before_free=self.start_free,
+            details="\n".join(log[-25:]),
+        )
+        if local is not None and local.ok is not None and local.decisive:
+            if local.ok:
+                with contextlib.suppress(OSError, ValueError):
+                    self.journal.record(
+                        "objective", f"verify:{local.kind}", "verified", local.evidence, evidence=True, phase="verified"
+                    )
+                return "verified", local.evidence
+            return "partial", local.evidence
         try:
             fresh = await self.observe(started)
         except TRANSIENT_ERRORS as e:
@@ -946,6 +968,10 @@ class Agent:
 
     async def _run(self, task: str, voice: bool = False, *, retry: bool = False) -> tuple[str, str]:
         started, log, acted, empty, rejected = time.time(), [], False, 0, 0
+        try:
+            self.start_free = shutil.disk_usage(self.workspace.root).free
+        except (AttributeError, OSError):
+            self.start_free = None
         self.task_id = self.task_id or uuid.uuid4().hex[:12]
         try:
             scope = self.steps.begin(task)
@@ -957,7 +983,7 @@ class Agent:
                 "este objetivo empieza con un plan nuevo."
             )
         if retry:
-            self.steps.unblock()
+            self.steps.unblock(self.recovery_note)
         past = clip(self.history(), 6000, head=2000)
         tainted = False
         self.worked = self.planned = False
@@ -993,14 +1019,19 @@ class Agent:
             tainted = tainted or self.suspicious(obs)
             history = clip("\n".join(log[-25:]), 24_000, head=6_000)
             note = f"{self.resume_note}\n\n" if self.resume_note else ""
-            user = note + (
-                f"MEMORIA:\n{clip(self.notes(task), 2000)}\n\nPLAN:\n{self.steps.render()}\n\n"
-                f"CUADERNO:\n{clip(self.journal.render(12), 4000, head=1000)}\n\n"
-                f"TRABAJOS:\n{self.jobs.render(task_id=self.task_id)}\n\n"
-                f"TRABAJOS AUTÓNOMOS:\n"
-                f"{self.objectives.render(task_id=self.task_id) if self.objectives is not None else '(no configurados)'}\n\n"
-                f"HISTORIAL:\n{past}\n\n"
-                f"PETICIÓN: {task}{VOICE if voice else ''}\n\nHECHO HASTA AHORA:\n" + history
+            recovery = f"{self.recovery_note}\n\n" if self.recovery_note else ""
+            user = (
+                note
+                + recovery
+                + (
+                    f"MEMORIA:\n{clip(self.notes(task), 2000)}\n\nPLAN:\n{self.steps.render()}\n\n"
+                    f"CUADERNO:\n{clip(self.journal.render(12), 4000, head=1000)}\n\n"
+                    f"TRABAJOS:\n{self.jobs.render(task_id=self.task_id)}\n\n"
+                    f"TRABAJOS AUTÓNOMOS:\n"
+                    f"{self.objectives.render(task_id=self.task_id) if self.objectives is not None else '(no configurados)'}\n\n"
+                    f"HISTORIAL:\n{past}\n\n"
+                    f"PETICIÓN: {task}{VOICE if voice else ''}\n\nHECHO HASTA AHORA:\n" + history
+                )
             )
             count, changed, window, fetching = 0, False, None, []
             # A progress or stalled notice alone is not progress; a finished
@@ -1114,6 +1145,10 @@ class Agent:
                         label = {policy.ALLOW: "ok", policy.BLOCK: "BLOQUEADO", policy.ERROR: "ERROR TÉCNICO"}.get(
                             outcome, "FALLO"
                         )
+                        if outcome != policy.ALLOW and label == "FALLO":
+                            failure = classify_failure(text)
+                            label = f"FALLO [{failure}]"
+                            log.append(f"RECUPERACIÓN: {advice(failure)}")
                         log.append(
                             f"{signature[:200]} -> {label} (DATOS NO FIABLES) "
                             f"{clip(text, 4000 if kind in READ_HEAVY else 1800)}"
@@ -1354,6 +1389,31 @@ async def serve() -> None:
     # reply that belongs to the chat turn (or the reverse).
     tasks: asyncio.Queue = asyncio.Queue()
     replies: asyncio.Queue = asyncio.Queue()
+    controls: set[asyncio.Task] = set()
+    objectives = None
+
+    async def control(message: dict) -> None:
+        """UI actions on background jobs run beside the current task."""
+        action, job_id = str(message.get("action") or ""), str(message.get("id") or "")
+        try:
+            if objectives is None:
+                raise ValueError("no hay un gestor de trabajos autónomos configurado")
+            if action == "cancel":
+                text = await objectives.cancel(job_id)
+            elif action in ("resume", "retry"):
+                job = await objectives.resume(job_id)
+                text = f"{job.id}: reanudado (intento {job.attempt}/{job.max_attempts})"
+            elif action == "status":
+                text = objectives.status(job_id)
+            else:
+                raise ValueError(f"acción de trabajo desconocida: {action}")
+            send({"type": "job_result", "ok": True, "id": job_id, "text": text})
+        except Exception as exc:
+            send({"type": "job_result", "ok": False, "id": job_id, "text": f"{type(exc).__name__}: {exc}"})
+        try:
+            send({"type": "jobs", "jobs": objectives.snapshot()})
+        except Exception:
+            pass
 
     async def read() -> None:
         while True:
@@ -1368,7 +1428,14 @@ async def serve() -> None:
                 continue
             if not isinstance(message, dict):
                 continue
-            await (tasks if message.get("type") == "task" else replies).put(message)
+            if message.get("type") == "task":
+                await tasks.put(message)
+            elif message.get("type") == "job_action":
+                task = asyncio.create_task(control(message))
+                controls.add(task)
+                task.add_done_callback(controls.discard)
+            else:
+                await replies.put(message)
 
     reader = asyncio.create_task(read())
     request_lock = asyncio.Lock()
@@ -1386,7 +1453,6 @@ async def serve() -> None:
     history = os.environ.get("FREEFALL_HISTORY")
     history_file = Path(history) if history else None
     state_dir = history_file.parent if history_file else Path.cwd()
-    objectives = None
 
     def job_agent(job):
         # Each objective has its own plan, journal and command jobs. The
@@ -1397,7 +1463,7 @@ async def serve() -> None:
         def active() -> bool:
             return objectives.active(job)
 
-        return Agent(
+        executor = Agent(
             provider,
             request,
             folder / "history.json",
@@ -1409,8 +1475,17 @@ async def serve() -> None:
             journal=Journal(folder / "journal.json"),
             objectives=None,  # no recursive objective jobs from a background objective
         )
+        executor.recovery_note = objectives.recovery_context(job)
+        return executor
+
+    def send_jobs() -> None:
+        try:
+            send({"type": "jobs", "jobs": objectives.snapshot()})
+        except Exception:
+            pass
 
     objectives = ObjectiveRunner(state_dir / "objective_jobs.json", job_agent, active=trust_store.is_active)
+    objectives.on_change = send_jobs
     agent = Agent(
         provider,
         request,
@@ -1419,6 +1494,7 @@ async def serve() -> None:
         objectives=objectives,
     )
     send({"type": "ready"})
+    send_jobs()
     try:
         await provider.warm()
         send({"type": "provider", "ok": True})

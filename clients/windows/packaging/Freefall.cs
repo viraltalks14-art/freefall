@@ -46,9 +46,12 @@ partial class App : Form {
   static readonly HashSet<string> Undoable = new HashSet<string> { "notepad", "notepad++", "winword", "wordpad", "code", "devenv", "cursor", "pycharm64", "idea64", "sublime_text", "excel", "powerpnt", "mspaint", "soffice.bin", "explorer" };
   IntPtr undoWindow;
   readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-  Label state = new Label(), brainState = new Label(), control = new Label();
+  Label state = new Label(), brainState = new Label(), control = new Label(), jobsTitle = new Label();
   TextBox task = new TextBox(), chat = new TextBox();
-  Button send = new Button(), stop = new Button();
+  Button send = new Button(), stop = new Button(), resumeJob = new Button(), cancelJob = new Button(), detailJob = new Button();
+  ListView jobsView = new ListView();
+  List<Dict> jobs = new List<Dict>();
+  string selectedJob = "";
   Process agent; StreamWriter input;
   Capsule capsule;
   volatile bool stopped, busy, ready;
@@ -77,6 +80,19 @@ partial class App : Form {
     AddButton("Historial", 192, delegate { Process.Start("explorer.exe", "\"" + Data + "\""); });
     AddButton("Actividad", 372, delegate { Process.Start("notepad.exe", "\"" + LogFile + "\""); });
     Add(killSwitch, 212, 500, 196, 30); killSwitch.Click += delegate { ToggleControl(); };
+    jobsTitle.Text = "Trabajos autónomos"; jobsTitle.Font = new Font(Font, FontStyle.Bold);
+    Add(jobsTitle, 430, 8, 300, 20);
+    Add(jobsView, 430, 30, 670, 500);
+    jobsView.View = View.Details; jobsView.FullRowSelect = true; jobsView.MultiSelect = false;
+    jobsView.HideSelection = false; jobsView.GridLines = true;
+    jobsView.Columns.Add("Id", 82); jobsView.Columns.Add("Estado", 105);
+    jobsView.Columns.Add("Objetivo", 330); jobsView.Columns.Add("Progreso", 90);
+    jobsView.SelectedIndexChanged += delegate { ShowJobButtons(); };
+    jobsView.DoubleClick += delegate { JobDetail(); };
+    Add(resumeJob, 430, 542, 140, 30); resumeJob.Text = "Reanudar"; resumeJob.Click += delegate { JobAction("resume"); };
+    Add(cancelJob, 580, 542, 140, 30); cancelJob.Text = "Cancelar"; cancelJob.Click += delegate { JobAction("cancel"); };
+    Add(detailJob, 730, 542, 140, 30); detailJob.Text = "Detalle"; detailJob.Click += delegate { JobDetail(); };
+    ShowJobButtons();
     Directory.CreateDirectory(Data);
     SaveTrust();
     BuildVoice();
@@ -245,6 +261,82 @@ partial class App : Form {
     killSwitch.Text = off ? "Reactivar control" : "Desactivar control";
   }
 
+  static string JobState(string status) {
+    switch (status) {
+      case "planned": return "planificado";
+      case "running": return "en ejecución";
+      case "executed": return "sin verificar";
+      case "verified": return "verificado";
+      case "completed": return "completado";
+      case "failed": return "falló";
+      case "interrupted": return "interrumpido";
+      case "cancelled": return "cancelado";
+      default: return status;
+    }
+  }
+
+  void ShowJobs(List<Dict> incoming) {
+    UI(delegate {
+      jobs = incoming;
+      var keep = selectedJob;
+      jobsView.BeginUpdate();
+      jobsView.Items.Clear();
+      foreach (var job in jobs) {
+        var item = new ListViewItem(Str(job, "id"));
+        item.SubItems.Add(JobState(Str(job, "status")));
+        var what = Str(job, "name") != "" ? Str(job, "name") : Str(job, "objective");
+        item.SubItems.Add(Cut(what, 120));
+        var progress = Str(job, "progress");
+        if (Str(job, "current") != "") progress += " · " + Str(job, "current");
+        item.SubItems.Add(Cut(progress, 40));
+        item.Tag = job;
+        jobsView.Items.Add(item);
+        if (Str(job, "id") == keep) item.Selected = true;
+      }
+      jobsView.EndUpdate();
+      ShowJobButtons();
+    });
+  }
+
+  Dict SelectedJob() {
+    if (jobsView.SelectedItems.Count == 0) return null;
+    return jobsView.SelectedItems[0].Tag as Dict;
+  }
+
+  void ShowJobButtons() {
+    var job = SelectedJob();
+    selectedJob = job == null ? "" : Str(job, "id");
+    var active = job != null && job.ContainsKey("active") && job["active"] is bool && (bool)job["active"];
+    var resumable = job != null && job.ContainsKey("resumable") && job["resumable"] is bool && (bool)job["resumable"];
+    resumeJob.Enabled = ready && resumable;
+    cancelJob.Enabled = ready && active;
+    detailJob.Enabled = job != null;
+  }
+
+  void JobAction(string action) {
+    var job = SelectedJob();
+    if (job == null || !ready) return;
+    try { input.WriteLine(json.Serialize(new Dict { { "type", "job_action" }, { "action", action }, { "id", Str(job, "id") } })); }
+    catch (IOException e) { Say("No pude enviar la acción: " + e.Message); }
+  }
+
+  void JobDetail() {
+    var job = SelectedJob();
+    if (job == null) { Say("Elige un trabajo de la lista."); return; }
+    var text = "Trabajo " + Str(job, "id") + " [" + JobState(Str(job, "status")) + "]\r\n" + Str(job, "objective");
+    if (Str(job, "evidence") != "") text += "\r\nEvidencia: " + Str(job, "evidence");
+    if (Str(job, "error") != "") text += "\r\nError: " + Str(job, "error");
+    var plan = job.ContainsKey("plan") ? job["plan"] as Dict : null;
+    if (plan != null && plan.ContainsKey("steps") && plan["steps"] is IList) {
+      text += "\r\nPlan:";
+      foreach (var raw in (IList)plan["steps"]) {
+        var step = raw as Dict;
+        if (step != null) text += "\r\n- [" + Str(step, "status") + "] " + Str(step, "id") + ": " + Str(step, "what");
+      }
+    }
+    Say(text);
+  }
+
   void LoadHistory() {
     try {
       var lines = File.ReadAllLines(History);
@@ -274,17 +366,24 @@ partial class App : Form {
         if (p != agent) return;
         var m = json.Deserialize<Dict>(line);
         switch (Str(m, "type")) {
-          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = true; brainState.Text = "Brain: conectado"; NextQueued(); }); break;
+          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = true; brainState.Text = "Brain: conectado"; ShowJobButtons(); NextQueued(); }); break;
           case "provider":
             var ok = m["ok"] is bool && (bool)m["ok"];
             UI(delegate { brainState.Text = ok ? "Brain: ChatGPT ✓" : "ChatGPT: sin conexión"; });
             if (!ok) Say("ChatGPT: " + Str(m, "msg"));
             break;
           case "status": Finish(Str(m, "status"), Str(m, "text")); break;
+          case "jobs":
+            var incoming = new List<Dict>();
+            var list = m.ContainsKey("jobs") ? m["jobs"] as IList : null;
+            if (list != null) foreach (var item in list) if (item is Dict) incoming.Add((Dict)item);
+            ShowJobs(incoming);
+            break;
+          case "job_result": Say("Trabajo " + Str(m, "id") + ": " + Str(m, "text")); break;
           default: Reply(w, Respond(m)); break;
         }
       }
-      if (p == agent && !IsDisposed) { Finish("Error", "El Brain se cerró. Mira la actividad."); UI(delegate { send.Enabled = false; }); }
+      if (p == agent && !IsDisposed) { Finish("Error", "El Brain se cerró. Mira la actividad."); UI(delegate { send.Enabled = false; ShowJobButtons(); }); }
     } catch (Exception e) { if (!stopped) Finish("Error", e.Message); }
   }
   void Reply(StreamWriter w, Dict d) { d["type"] = "result"; try { w.WriteLine(json.Serialize(d)); } catch (IOException) { } catch (ObjectDisposedException) { } }

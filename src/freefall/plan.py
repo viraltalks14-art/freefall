@@ -176,9 +176,11 @@ class Plan:
             if len(set(deps)) != len(deps) or key in deps:
                 raise ValueError(f"dependencias repetidas o cíclicas: {key}")
             evidence = source.get("evidence", "")
+            error = source.get("error", "")
             fails, recoveries = source.get("fails", 0), source.get("recoveries", 0)
             if (
                 not isinstance(evidence, str)
+                or not isinstance(error, str)
                 or not isinstance(fails, int)
                 or isinstance(fails, bool)
                 or not 0 <= fails <= 100
@@ -191,6 +193,7 @@ class Plan:
                 "status": status,
                 "deps": list(deps),
                 "evidence": evidence[:MAX_EVIDENCE],
+                "error": error[:MAX_EVIDENCE],
                 "fails": fails,
                 "recoveries": recoveries,
             }
@@ -398,7 +401,7 @@ class Plan:
                 if unchanged:
                     steps[key] = dict(old)
                 else:
-                    steps[key] = {"status": "pending", "fails": 0, "recoveries": 0, "evidence": ""}
+                    steps[key] = {"status": "pending", "fails": 0, "recoveries": 0, "evidence": "", "error": ""}
                 steps[key].update(what=what, deps=deps)
             # A verification continuation is not part of the model's rewritten
             # plan; keep it visible until its work is actually recorded.
@@ -465,30 +468,40 @@ class Plan:
                 step.update(recoveries=step.get("recoveries", 0) + 1, fails=0)
             if status == "failed":
                 step["fails"] = min(100, step.get("fails", 0) + 1)
+                step["error"] = evidence or step.get("error", "")
                 status = "blocked" if step["fails"] >= MAX_FAILS else "pending"
             old_status = step["status"]
             step.update(status=status, evidence=evidence)
+            if status == "done":
+                step["error"] = ""
             if old_status == "done" and status != "done":
                 self._invalidate_dependents(key)
             self._event("step_updated", key, f"{old_status} -> {status}: {evidence}")
             self.save()
             return f"{key}: {status}"
 
-    def unblock(self) -> list[str]:
-        """Reopen blocked steps on an explicit user retry, within the recovery limit."""
+    def unblock(self, reason: str = "") -> list[str]:
+        """Reopen blocked steps within the recovery limit.
+
+        `reason` should name the failure and the different method to try, so
+        the next model turn cannot repeat the blocked action blindly.
+        """
         with self._lock:
             reopened: list[str] = []
+            why = " ".join(str(reason or "").split())[:MAX_EVIDENCE]
             for key, step in self.data["steps"].items():
                 if step["status"] != "blocked" or step.get("recoveries", 0) >= MAX_RECOVERIES:
                     continue
+                method = f"reintento {step.get('recoveries', 0) + 1}"
+                evidence = f"{why} ({method})" if why else f"reintento solicitado por el usuario ({method})"
                 step.update(
                     status="pending",
                     fails=0,
                     recoveries=step.get("recoveries", 0) + 1,
-                    evidence=f"reintento solicitado por el usuario (método {step.get('recoveries', 0) + 1})",
+                    evidence=evidence[:MAX_EVIDENCE],
                 )
                 self._invalidate_dependents(key)
-                self._event("step_reopened", key, "reintento solicitado por el usuario")
+                self._event("step_reopened", key, evidence)
                 reopened.append(key)
             if reopened:
                 self.save()
@@ -560,7 +573,8 @@ class Plan:
                 after = f" (depende de {', '.join(step['deps'])})" if step["deps"] else ""
                 mark = " [LISTO PARA EJECUTAR]" if key in ready else ""
                 note = f" — prueba: {step['evidence']}" if step["evidence"] else ""
-                lines.append(f"[{step['status']}] {key}: {step['what']}{after}{mark}{note}")
+                error = f" — último fallo: {step['error']}" if step.get("error") else ""
+                lines.append(f"[{step['status']}] {key}: {step['what']}{after}{mark}{note}{error}")
             blocked = [key for key, step in self.data["steps"].items() if step["status"] == "blocked"]
             if blocked:
                 lines.append(

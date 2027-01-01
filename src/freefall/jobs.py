@@ -725,19 +725,16 @@ class JobRunner:
             return "\n".join(lines)
 
     def poll_events(self, task_id: str | None = None) -> list[dict]:
+        """Consume this task's notices; another task's queue is left intact."""
         with self._lock:
-            events, self._events = self._events, []
             if not task_id:
+                events, self._events = self._events, []
                 return events
-
-            # An old finished objective's notices must not leak into this turn.
-            # Running jobs and interrupted jobs stay visible for safety/recovery,
-            # using their current state (a "started" event from a job that has
-            # since finished must not resurrect the old objective).
-            def visible(event: dict) -> bool:
-                if event.get("task_id") in ("", task_id) or event.get("kind") == "interrupted":
-                    return True
-                job = self._jobs.get(event.get("id"))
-                return job is not None and job.status in (RUNNING, INTERRUPTED)
-
-            return [event for event in events if visible(event)]
+            mine, kept = [], []
+            for event in self._events:
+                if event.get("task_id") in ("", task_id):
+                    mine.append(event)
+                else:
+                    kept.append(event)
+            self._events = kept[-50:]
+            return mine

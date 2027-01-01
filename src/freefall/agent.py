@@ -173,6 +173,7 @@ READ_HEAVY = {
 # small model can otherwise loop on `files` until MAX_STEPS.
 OBSERVATION_ACTIONS = {"files", "list_files", "project_inspect", "read_file", "recall", "search", "read"}
 NO_PROGRESS_LIMIT = 8
+STRATEGY_AFTER = 4
 TRANSIENT_ERRORS = (OSError, TimeoutError, ConnectionError, ValueError)
 JOURNAL_KEYS = {
     "action",
@@ -980,6 +981,45 @@ class Agent:
             return "failed", evidence or "No se pudo comprobar el resultado."
         return "partial", evidence or "El verificador no aportó evidencia suficiente."
 
+    @staticmethod
+    def _strategy_advice(repeated_tools: dict[str, int], failures: dict[str, int], pending: list[str]) -> str:
+        """A concrete change of method after a turn made no verifiable progress.
+
+        This is deliberately about tool shape, not about one example task:
+        the model is told which reads it already exhausted and which other
+        capabilities of the same agent can move the objective forward.
+        """
+        lines = ["No hubo progreso comprobable. Cambia de método ahora; no repitas el mismo plan."]
+        if repeated_tools:
+            tools = ", ".join(sorted(repeated_tools))
+            lines.append(
+                f"Ya devolvieron la misma información sin avanzar: {tools}. No vuelvas a consultarlos en este objetivo."
+            )
+            if any(tool in repeated_tools for tool in ("files", "list_files", "project_inspect", "read_file")):
+                lines.append(
+                    "Para inspeccionar el sistema usa `run` con PowerShell (por ejemplo `Get-ChildItem`, "
+                    "`Get-Volume`, `Get-Process`); para contenido web usa `search`/`read`; para cambiar "
+                    "archivos usa `write_file` o `run`; para trabajo largo usa `job_start`."
+                )
+            if any(tool in repeated_tools for tool in ("search", "read")):
+                lines.append(
+                    "Cambia la consulta o la fuente: prueba `browser`, otro término de búsqueda, "
+                    "o una URL concreta. No repitas la misma búsqueda."
+                )
+        if failures:
+            repeated = ", ".join(f"{signature[:160]} ({count}x)" for signature, count in sorted(failures.items())[:4])
+            lines.append(f"Estas acciones ya fallaron: {repeated}. Cambia argumentos, herramienta o estrategia.")
+        if pending:
+            lines.append(
+                f"Pasos pendientes del plan: {', '.join(pending[:6])}. Elige uno que puedas verificar; "
+                "si está bloqueado, márcalo como blocked y busca otro camino."
+            )
+        lines.append(
+            "Si el objetivo necesita varios pasos, actualiza el plan con criterios medibles; "
+            "no llames a `done` hasta tener evidencia real de todos los criterios."
+        )
+        return "\n".join(lines)
+
     async def _run(self, task: str, voice: bool = False, *, retry: bool = False) -> tuple[str, str]:
         started, log, acted, empty, rejected = time.time(), [], False, 0, 0
         try:
@@ -1006,6 +1046,8 @@ class Agent:
         self.planned = bool(self.steps.data.get("steps"))
         failures: dict[str, int] = {}  # identical action -> times it failed
         observations: dict[str, int] = {}  # action + result -> times it was seen
+        repeated_tools: dict[str, int] = {}  # read tool -> times it returned the same result
+        strategy_note = ""  # injected once a turn stalls; cleared by real progress
 
         def observation_is_new(kind: str, signature: str, result: object) -> bool:
             """True only when a read/inspection result is new information."""
@@ -1015,6 +1057,8 @@ class Agent:
             observations[key] = observations.get(key, 0) + 1
             if observations[key] == 2:
                 log.append("La misma consulta devolvió el mismo resultado; no cuenta como progreso.")
+            if observations[key] > 1:
+                repeated_tools[kind] = repeated_tools.get(kind, 0) + 1
             return observations[key] == 1
 
         model_errors = stall = bad_turns = auto_verify_tries = 0
@@ -1046,9 +1090,11 @@ class Agent:
             history = clip("\n".join(log[-25:]), 24_000, head=6_000)
             note = f"{self.resume_note}\n\n" if self.resume_note else ""
             recovery = f"{self.recovery_note}\n\n" if self.recovery_note else ""
+            strategy = f"CAMBIO DE ESTRATEGIA:\n{strategy_note}\n\n" if strategy_note else ""
             user = (
                 note
                 + recovery
+                + strategy
                 + (
                     f"MEMORIA:\n{clip(self.notes(task), 2000)}\n\nPLAN:\n{self.steps.render()}\n\n"
                     f"CUADERNO:\n{clip(self.journal.render(12), 4000, head=1000)}\n\n"
@@ -1408,8 +1454,14 @@ class Agent:
             empty = 0
             if meaningful or ((self.jobs.running() and self.jobs.output_bytes() > job_bytes) or objective_running):
                 stall = 0
+                strategy_note = ""
             else:
                 stall += 1
+                if stall == STRATEGY_AFTER:
+                    strategy_note = self._strategy_advice(
+                        repeated_tools, failures, self.steps.pending() if self.planned else []
+                    )
+                    log.append("CAMBIO DE ESTRATEGIA: no hubo progreso; probaré otro método y otra herramienta.")
                 if stall >= NO_PROGRESS_LIMIT:
                     last = clip(log[-1] if log else "", 400)
                     return (

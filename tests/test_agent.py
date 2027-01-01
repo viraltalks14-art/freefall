@@ -79,6 +79,24 @@ def test_a_batch_stops_repeating_the_same_observation():
     assert acts(sent).count("files") <= 18
 
 
+def test_a_stalled_agent_gets_a_concrete_strategy_change():
+    model = Model(
+        *([[{"action": "list_files"}]] * 5),
+        [{"action": "reply", "text": "cambio de método"}],
+    )
+    (status, _), _ = run(model)
+    assert status == "Respuesta"
+    prompt = model.seen[-1][1].content
+    assert "CAMBIO DE ESTRATEGIA" in prompt
+    assert "list_files" in prompt and "run" in prompt and "job_start" in prompt
+
+
+def test_strategy_advice_names_failures_and_pending_steps():
+    advice = Agent._strategy_advice({"files": 3}, {"run Get-ChildItem": 2}, ["inspeccionar", "liberar"])
+    assert "files" in advice and "run Get-ChildItem" in advice
+    assert "inspeccionar" in advice and "liberar" in advice
+
+
 def test_a_new_objective_does_not_inherit_the_previous_plan(tmp_path):
     plan = Plan(tmp_path / "tasks.json")
     plan.begin("instala la aplicación")

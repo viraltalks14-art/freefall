@@ -185,7 +185,7 @@ class ObjectiveRunner:
         self._lock = file_lock(self.path) if self.path else threading.RLock()
         self._jobs: dict[str, ObjectiveJob] = {}
         self._tasks: dict[str, asyncio.Task] = {}
-        self._events: list[dict] = []
+        self._events: dict[str, list[dict]] = {}
         self._executors: dict[str, object] = {}
         self.on_change = None
         self._closing = False
@@ -413,8 +413,10 @@ class ObjectiveRunner:
         job.events.append(event)
         job.events = job.events[-MAX_EVENTS:]
         job.updated = _now()
-        self._events.append({**event, "id": job.id, "task_id": job.task_id, "status": job.status})
-        self._events = self._events[-MAX_EVENTS:]
+        key = job.task_id or ""
+        queue = self._events.setdefault(key, [])
+        queue.append({**event, "id": job.id, "task_id": job.task_id, "status": job.status})
+        self._events[key] = queue[-MAX_EVENTS:]
 
     def _get(self, job_id: str) -> ObjectiveJob:
         if not _valid_id(job_id):
@@ -671,6 +673,7 @@ class ObjectiveRunner:
     def status(self, job_id: str) -> str:
         job = self._get(job_id)
         with self._lock:
+            self._refresh_plan(job)
             lines = [
                 job.summary(),
                 f"objetivo: {job.objective[:1000]}",
@@ -854,7 +857,10 @@ class ObjectiveRunner:
     def snapshot(self, task_id: str | None = None) -> list[dict]:
         """Structured job state for the desktop UI."""
         with self._lock:
-            return [self._ui(job) for job in self._visible(self._ordered(), task_id)]
+            jobs = self._visible(self._ordered(), task_id)
+            for job in jobs:
+                self._refresh_plan(job)
+            return [self._ui(job) for job in jobs]
 
     @staticmethod
     def _ui(job: ObjectiveJob) -> dict:
@@ -933,13 +939,9 @@ class ObjectiveRunner:
         """Consume only this task's events; another task keeps its own queue."""
         with self._lock:
             if not task_id:
-                events, self._events = self._events, []
-                return events
-            mine, kept = [], []
-            for event in self._events:
-                if event.get("task_id") in ("", task_id):
-                    mine.append(event)
-                else:
-                    kept.append(event)
-            self._events = kept[-MAX_EVENTS:]
+                events = [item for queue in self._events.values() for item in queue]
+                self._events.clear()
+                return sorted(events, key=lambda item: item.get("at", 0.0))
+            mine = self._events.pop(task_id, [])
+            mine.extend(self._events.pop("", []))
             return mine

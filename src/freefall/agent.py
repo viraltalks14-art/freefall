@@ -78,7 +78,10 @@ through the tool; EACH command string is ONE compact JSON object:
 {"action":"reply","text":"..."}  conversation or questions needing no action on the PC
 Send in ONE turn every action you can already predict (open, wait_for, keys, type, click by name). They run
 in order without asking you again; the batch stops on failure, an unexpected window, or x/y after the screen
-changed. Use wait_for, not wait. Look again only when you need information. If something fails, try another way.
+changed. Use wait_for, not wait. Look again only when you need information.
+If an action fails, read the real error, say whether it was temporary, a wrong assumption, a tool problem or a
+permission/resource blocker, and change the tool, arguments or approach. Never repeat an identical failed action.
+Record the failed plan step with action step status failed and its evidence; then continue with a different method.
 The desktop execution policy is active: routine work and user-requested local commands run automatically. On Windows,
 `run` executes through native PowerShell as the signed-in user and can use absolute paths on any drive the account
 can access; it does not require Docker/Podman. It does not bypass Windows ACLs or UAC and does not auto-elevate.
@@ -1234,7 +1237,10 @@ class Agent:
                         final, result, tainted = await self.act(a, task, tainted, window)
                     except TRANSIENT_ERRORS as e:
                         info = f"fallo de comunicación con la ventana: {type(e).__name__}: {e}"
-                        log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> FALLO {clip(info, 600)}")
+                        failure = classify_failure(info)
+                        log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> FALLO [{failure}] {clip(info, 600)}")
+                        log.append(f"RECUPERACIÓN: {advice(failure)}")
+                        self.note_action(a, "FALLO", info, phase="failed")
                         failures[signature] = failures.get(signature, 0) + 1
                         bad = info
                         break
@@ -1255,6 +1261,10 @@ class Agent:
                     self.worked = self.worked or bool(result.get("ok"))
                     meaningful = meaningful or bool(result.get("ok"))
                     label = "ok" if result.get("ok") else "FALLO"
+                    if not result.get("ok"):
+                        failure = classify_failure(info)
+                        label = f"FALLO [{failure}]"
+                        log.append(f"RECUPERACIÓN: {advice(failure)}")
                     log.append(f"{json.dumps(a, ensure_ascii=False)[:200]} -> {label} {clip(info, 1200)}")
                     self.note_action(
                         a,

@@ -319,3 +319,42 @@ def test_cancellation_is_checked_before_a_tool_executes(tmp_path):
     outcome, text = asyncio.run(agent.local({"action": "write_file", "path": "no.txt", "content": "x"}, False))
     assert outcome == "fail" and "detenido" in text
     assert not (tmp_path / "no.txt").exists()
+
+
+def test_change_notifications_can_snapshot_without_deadlock(tmp_path):
+    runner = ObjectiveRunner(tmp_path / "objectives.json", lambda _job: RecordingExecutor("ok"), poll=0.01)
+    seen = []
+    runner.on_change = lambda: seen.append(runner.snapshot())
+
+    async def go():
+        job = await runner.start("trabajo")
+        await runner.wait(job.id, 5)
+
+    asyncio.run(go())
+    assert seen and any(item and item[0]["id"] for item in seen)
+
+
+def test_midflight_plan_is_visible_and_survives_cancellation(tmp_path):
+    path = tmp_path / "objectives.json"
+
+    class Slow(RecordingExecutor):
+        def __init__(self):
+            super().__init__("slow", delay=1.0)
+            self.steps = Plan(tmp_path / "mid-tasks.json")
+            self.steps.set("a||inspeccionar\nb|a|actuar", "objetivo parcial")
+            self.steps.update("a", "done", "parcial", True)
+
+    runner = ObjectiveRunner(path, lambda _job: Slow(), poll=0.01)
+
+    async def go():
+        job = await runner.start("objetivo parcial")
+        await asyncio.sleep(0.05)
+        snap = runner.snapshot()[0]
+        await runner.cancel(job.id, seconds=2)
+        return job, snap
+
+    job, snap = asyncio.run(go())
+    assert snap["plan"]["completed"] == ["a"]
+    assert snap["current"] == "b"
+    loaded = ObjectiveRunner(path, lambda _job: Slow())
+    assert loaded.get(job.id).plan["current"] == "b"

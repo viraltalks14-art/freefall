@@ -165,7 +165,7 @@ class JobRunner:
         self._jobs: dict[str, Job] = {}
         self._spawned: dict[str, object] = {}
         self._readers: dict[str, threading.Thread] = {}
-        self._events: list[dict] = []
+        self._events: dict[str, list[dict]] = {}
         self._overflow: set[str] = set()
         self._file_lock = file_lock(self.path) if self.path else threading.RLock()
         self._load()
@@ -304,8 +304,10 @@ class JobRunner:
 
     def _event(self, kind: str, job: Job, text: str) -> None:
         event = {"kind": kind, "id": job.id, "text": text, "task_id": job.task_id, "status": job.status}
-        self._events.append(event)
-        self._events = self._events[-50:]
+        key = job.task_id or ""
+        queue = self._events.setdefault(key, [])
+        queue.append(event)
+        self._events[key] = queue[-50:]
         job.events.append({"kind": kind[:40], "text": _mask(text)[:600], "at": time.time()})
         job.events = job.events[-50:]
 
@@ -728,13 +730,9 @@ class JobRunner:
         """Consume this task's notices; another task's queue is left intact."""
         with self._lock:
             if not task_id:
-                events, self._events = self._events, []
+                events = [item for queue in self._events.values() for item in queue]
+                self._events.clear()
                 return events
-            mine, kept = [], []
-            for event in self._events:
-                if event.get("task_id") in ("", task_id):
-                    mine.append(event)
-                else:
-                    kept.append(event)
-            self._events = kept[-50:]
+            mine = self._events.pop(task_id, [])
+            mine.extend(self._events.pop("", []))
             return mine

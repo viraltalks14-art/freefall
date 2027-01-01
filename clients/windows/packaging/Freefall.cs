@@ -93,6 +93,7 @@ partial class App : Form {
     Add(cancelJob, 580, 542, 140, 30); cancelJob.Text = "Cancelar"; cancelJob.Click += delegate { JobAction("cancel"); };
     Add(detailJob, 730, 542, 140, 30); detailJob.Text = "Detalle"; detailJob.Click += delegate { JobDetail(); };
     ShowJobButtons();
+    Shown += delegate { ShowJobs(jobs); };
     Directory.CreateDirectory(Data);
     SaveTrust();
     BuildVoice();
@@ -276,8 +277,8 @@ partial class App : Form {
   }
 
   void ShowJobs(List<Dict> incoming) {
+    jobs = incoming;
     UI(delegate {
-      jobs = incoming;
       var keep = selectedJob;
       jobsView.BeginUpdate();
       jobsView.Items.Clear();

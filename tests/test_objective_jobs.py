@@ -411,3 +411,72 @@ def test_parent_agent_cannot_finish_while_an_objective_is_still_running(tmp_path
     assert status == "Completado y verificado"
     assert model.turns >= 3  # the first "done" was rejected while the objective ran
     assert "el objetivo terminó con evidencia" in text
+
+
+def test_objectives_are_scoped_to_their_own_task(tmp_path):
+    executor = FakeExecutor(delay=0.3)
+    runner = runner_for(tmp_path / "objectives.json", executor)
+
+    async def go():
+        first = await runner.start("revisa el disco", task_id="task-a")
+        second = await runner.start("prepara el informe", task_id="task-b")
+        assert [job.id for job in runner.running(task_id="task-a")] == [first.id]
+        assert [job.id for job in runner.running(task_id="task-b")] == [second.id]
+        await runner.wait(first.id, 5)
+        await runner.wait(second.id, 5)
+        return first, second
+
+    first, second = asyncio.run(go())
+    assert first.status == COMPLETED and second.status == COMPLETED
+    assert [job.id for job in runner.running(task_id="task-a")] == []
+
+
+def test_a_completion_claim_without_evidence_is_not_reported_as_completed(tmp_path):
+    runner = runner_for(tmp_path / "objectives.json", FakeExecutor(result=("Completado y verificado", "")))
+
+    async def go():
+        job = await runner.start("comprueba el archivo")
+        await runner.wait(job.id, 5)
+        return job
+
+    job = asyncio.run(go())
+    assert job.status == EXECUTED
+    assert "evidencia" in job.note
+
+
+def test_waiting_for_an_objective_reports_its_checkpoints(tmp_path):
+    from freefall.agent import Agent
+
+    class ProgressExecutor(FakeExecutor):
+        async def run(self, objective, *, task_id="", retry=False):
+            if self.on_progress:
+                self.on_progress(
+                    {
+                        "kind": "tool",
+                        "action": '{"action": "run"}',
+                        "outcome": "ok",
+                        "detail": "mitad del trabajo",
+                        "phase": "verified",
+                    }
+                )
+            await asyncio.sleep(0.2)
+            return "Completado y verificado", "el resultado existe"
+
+    runner = runner_for(tmp_path / "objectives.json", ProgressExecutor())
+    notices = []
+
+    async def window(message):
+        if message.get("type") == "notice":
+            notices.append(message)
+        return {"ok": True, "elements": []}
+
+    async def go():
+        job = await runner.start("trabajo largo", task_id="task-wait")
+        agent = Agent(object(), window, objectives=runner, active=lambda: True)
+        agent.task_id = "task-wait"
+        return job, await agent._wait_objective({"id": job.id, "seconds": 1})
+
+    job, text = asyncio.run(go())
+    assert job.status == COMPLETED
+    assert "completado y verificado" in text
+    assert any("mitad del trabajo" in notice["text"] for notice in notices)

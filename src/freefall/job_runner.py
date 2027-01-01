@@ -177,10 +177,20 @@ class ObjectiveRunner:
                     job.note = "Freefall se reinició: el trabajo quedó interrumpido; revisa la evidencia y reanúdalo"
                     self._event(job, "interrupted", f"Trabajo {job.id} interrumpido por reinicio")
                     changed = True
-                elif job.status == VERIFIED and job.evidence:
-                    job.status = COMPLETED
-                    job.ended = job.ended or _now()
-                    self._event(job, "recovered_completed", f"Trabajo {job.id} completado desde evidencia verificada")
+                elif job.status == VERIFIED:
+                    if job.evidence:
+                        job.status = COMPLETED
+                        job.ended = job.ended or _now()
+                        self._event(
+                            job,
+                            "recovered_completed",
+                            f"Trabajo {job.id} completado desde evidencia verificada",
+                        )
+                    else:
+                        job.status = INTERRUPTED
+                        job.ended = job.ended or _now()
+                        job.note = "Freefall se reinició antes de guardar la evidencia; reanuda el trabajo"
+                        self._event(job, "interrupted", f"Trabajo {job.id} interrumpido sin evidencia")
                     changed = True
                 self._jobs[job.id] = job
             if changed:
@@ -267,6 +277,7 @@ class ObjectiveRunner:
     def _save_locked(self) -> None:
         if not self.path:
             return
+        self._prune_locked()
         jobs = [job.to_json() for job in self._ordered()[-self.max_jobs :]]
         try:
             atomic_write_json(self.path, {"version": 1, "jobs": jobs})
@@ -275,6 +286,11 @@ class ObjectiveRunner:
 
     def _ordered(self) -> list[ObjectiveJob]:
         return sorted(self._jobs.values(), key=lambda job: job.created)
+
+    def _prune_locked(self) -> None:
+        finished = [job for job in self._ordered() if job.status in (COMPLETED, FAILED, CANCELLED)]
+        for job in finished[: max(0, len(self._jobs) - self.max_jobs)]:
+            self._jobs.pop(job.id, None)
 
     def _event(self, job: ObjectiveJob, kind: str, text: str) -> None:
         event = {"at": _now(), "kind": kind[:40], "text": _clean(text, 600)}
@@ -401,6 +417,8 @@ class ObjectiveRunner:
         except Exception as exc:
             result = ("Error", f"{type(exc).__name__}: {str(exc)[:300]}")
         status, text = self._normalise_result(result)
+        if status == COMPLETED and not text.strip():
+            status, text = EXECUTED, "el ejecutor no aportó evidencia verificable"
         with self._lock:
             job.ended = _now()
             if job.cancel_requested:
@@ -496,9 +514,12 @@ class ObjectiveRunner:
         except Exception:
             return False
 
-    def running(self) -> list[ObjectiveJob]:
+    def running(self, task_id: str | None = None) -> list[ObjectiveJob]:
         with self._lock:
-            return [job for job in self._ordered() if job.active]
+            jobs = self._ordered()
+            if task_id:
+                jobs = [job for job in jobs if job.task_id in ("", task_id)]
+            return [job for job in jobs if job.active]
 
     def get(self, job_id: str) -> ObjectiveJob:
         return self._get(job_id)

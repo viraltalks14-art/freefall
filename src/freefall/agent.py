@@ -303,6 +303,22 @@ class Agent:
             except Exception:
                 pass  # a checkpoint must never break the task
 
+    def _record_job_event(self, event: dict) -> None:
+        if self.on_progress is None:
+            return
+        try:
+            self.on_progress(
+                {
+                    "kind": "job",
+                    "action": f"job {event.get('id', '')}".strip(),
+                    "outcome": str(event.get("kind") or ""),
+                    "detail": str(event.get("text") or ""),
+                    "phase": "executed",
+                }
+            )
+        except Exception:
+            pass
+
     @staticmethod
     def journal_status(status: str) -> str:
         if status == "Completado y verificado":
@@ -764,6 +780,7 @@ class Agent:
             for event in self.jobs.poll_events(task_id=self.task_id):
                 level = "error" if event["kind"] in ("failed", "timeout") else "progress"
                 await self.notify(level, event["text"])
+                self._record_job_event(event)
             if not any(job.id == a["id"] for job in self.jobs.running()):
                 break
         return text or self.jobs.status(a["id"])
@@ -780,7 +797,10 @@ class Agent:
             if remaining <= 0:
                 break
             text = await self.objectives.wait(a["id"], min(5.0, max(1.0, remaining)))
-            if not any(job.id == a["id"] for job in self.objectives.running()):
+            for event in self.objectives.poll_events(task_id=self.task_id):
+                level = "error" if event["kind"] in ("failed", "cancelled") else "progress"
+                await self.notify(level, event["text"])
+            if not any(job.id == a["id"] for job in self.objectives.running(task_id=self.task_id)):
                 break
         return text or self.objectives.status(a["id"])
 
@@ -955,6 +975,7 @@ class Agent:
             for event in events:
                 level = "error" if event["kind"] in ("failed", "timeout") else "progress"
                 await self.notify(level, event["text"])
+                self._record_job_event(event)
                 log.append(f"AVISO: {event['text']}")
             if self.objectives is not None:
                 for event in self.objectives.poll_events(task_id=self.task_id):
@@ -1022,7 +1043,9 @@ class Agent:
                         return "Error", str(a.get("reason", ""))
                     if kind in ("done", "reply"):
                         running = self.jobs.running()
-                        objective_running = self.objectives.running() if self.objectives is not None else []
+                        objective_running = (
+                            self.objectives.running(task_id=self.task_id) if self.objectives is not None else []
+                        )
                         if running or objective_running:
                             rejected += 1
                             ids = ", ".join([job.id for job in running] + [job.id for job in objective_running])
@@ -1242,7 +1265,7 @@ class Agent:
                         evidence=not text.startswith("FALLO"),
                     )
             self.flush_native_turn()
-            objective_running = self.objectives.running() if self.objectives is not None else []
+            objective_running = self.objectives.running(task_id=self.task_id) if self.objectives is not None else []
             if self.planned and not self.steps.pending() and not self.jobs.running() and not objective_running:
                 verdict, evidence = await self.verify_objective(task, started, log)
                 if verdict == "verified":
@@ -1377,7 +1400,7 @@ async def serve() -> None:
         return Agent(
             provider,
             request,
-            history_file,
+            folder / "history.json",
             trusted=trust_store.desktop_authorized,
             active=active,
             workspace=workspace,

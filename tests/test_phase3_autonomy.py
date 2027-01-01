@@ -361,3 +361,18 @@ def test_midflight_plan_is_visible_and_survives_cancellation(tmp_path):
     assert snap["current"] == "b"
     loaded = ObjectiveRunner(path, lambda _job: Slow())
     assert loaded.get(job.id).plan["current"] == "b"
+
+
+def test_completed_requires_real_evidence(tmp_path):
+    runner = ObjectiveRunner(
+        tmp_path / "objectives.json", lambda _job: RecordingExecutor("ok", result=("Completado y verificado", ""))
+    )
+
+    async def go():
+        job = await runner.start("trabajo")
+        await runner.wait(job.id, 5)
+        return runner.get(job.id)
+
+    job = asyncio.run(go())
+    assert job.status != COMPLETED
+    assert "evidencia" in (job.note or job.error).lower()

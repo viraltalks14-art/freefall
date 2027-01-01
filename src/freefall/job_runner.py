@@ -581,6 +581,8 @@ class ObjectiveRunner:
         else:
             status, text = str(result or ""), ""
         if status == "Completado y verificado":
+            if not text.strip():
+                return EXECUTED, "el ejecutor no aportó evidencia; no se marca como completado"
             return COMPLETED, text
         if status in ("Detenido", "Detenido por seguridad"):
             return CANCELLED, text

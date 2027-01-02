@@ -291,7 +291,7 @@ def _missing(ctx: RecoveryContext) -> str:
         missing.append("cerrar los pasos pendientes: " + ", ".join(ctx.pending[:8]))
     if ctx.failures:
         missing.append("resolver o evitar los fallos: " + ", ".join(call[:80] for call, _ in ctx.failures[:4]))
-    if ctx.criteria and not ctx.pending:
+    if ctx.criteria and not ctx.criteria.startswith("(sin criterios") and not ctx.pending:
         missing.append("comprobar los criterios de éxito con evidencia real")
     if ctx.jobs:
         missing.append("inspeccionar el estado de los trabajos en segundo plano")

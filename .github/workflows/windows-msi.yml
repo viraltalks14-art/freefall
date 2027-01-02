@@ -98,6 +98,9 @@ jobs:
             Get-Content $voice
             if ($vt.ExitCode -eq 2) { Write-Host "::warning::voice self-test skipped: the runner has no Spanish voice or recognizer" }
             elseif ($vt.ExitCode -ne 0) { throw "voice self-test failed" }
+            # Full agent path with a scripted model: the real brain, policy,
+            # PowerShell, window and UI Automation; no API key and no fake result.
+            clients/windows/packaging/agent-e2e.ps1 -Exe "$env:ProgramFiles\Freefall\Freefall.exe" -Report "$env:RUNNER_TEMP\agenttest.txt"
           } catch { Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait; throw }
           $log = "$env:LOCALAPPDATA\Freefall\app.log"
           Remove-Item $log -ErrorAction SilentlyContinue

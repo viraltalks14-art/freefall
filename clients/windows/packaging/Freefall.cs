@@ -55,6 +55,7 @@ partial class App : Form {
   Process agent; StreamWriter input;
   Capsule capsule;
   volatile bool stopped, busy, ready;
+  static string agentReport, agentTask;  // --agenttest: report path and the one task to run
   IntPtr self, lastOther;
   Rectangle view; double scale = 1;  // screenshot pixels -> screen pixels
 
@@ -377,7 +378,11 @@ partial class App : Form {
         if (p != agent) return;
         var m = json.Deserialize<Dict>(line);
         switch (Str(m, "type")) {
-          case "ready": ready = true; Log("Brain conectado"); State("Preparado"); UI(delegate { send.Enabled = true; brainState.Text = "Brain: conectado"; ShowJobButtons(); NextQueued(); }); break;
+          case "ready":
+            ready = true; Log("Brain conectado"); State("Preparado");
+            UI(delegate { send.Enabled = true; brainState.Text = "Brain: conectado"; ShowJobButtons(); NextQueued(); });
+            if (agentReport != null) UI(delegate { if (!busy && ready) Submit(agentTask, false); });
+            break;
           case "provider":
             var ok = m["ok"] is bool && (bool)m["ok"];
             UI(delegate { brainState.Text = ok ? "Brain: ChatGPT ✓" : "ChatGPT: sin conexión"; });
@@ -418,6 +423,15 @@ partial class App : Form {
     catch (IOException e) { Finish("Error", e.Message); }
   }
   void Finish(string status, string text) {
+    if (agentReport != null) {
+      // Full agent end to end: the real brain, model script, policy, PowerShell
+      // and desktop all ran. Report the evidence instead of hiding a failure.
+      var report = agentReport; agentReport = null;
+      try { File.WriteAllText(report, (status == "Completado y verificado" ? "PASS " : "FAIL ") + status + "\r\n" + text); }
+      catch (IOException) { }
+      UI(delegate { Application.ExitThread(); });
+      return;
+    }
     busy = false; Say("Freefall [" + status + "]: " + text); State(status);
     UI(delegate {
       send.Enabled = ready; region = Rectangle.Empty; ShowControl();
@@ -874,9 +888,33 @@ partial class App : Form {
     return failures == 0 ? 0 : 1;
   }
 
+  static int AgentTest(string report) {
+    File.Delete(report);
+    agentReport = report; agentTask = "abre el bloc de notas y escribe hola desde el agente";
+    Native.SetProcessDPIAware();
+    Application.EnableVisualStyles();
+    var app = new App();
+    var timeout = new System.Windows.Forms.Timer { Interval = 180000 };
+    timeout.Tick += delegate {
+      timeout.Stop();
+      if (agentReport != null) {
+        var pending = agentReport; agentReport = null;
+        try { File.WriteAllText(pending, "FAIL tiempo agotado esperando al agente\r\n"); } catch (IOException) { }
+      }
+      app.Close(); Application.ExitThread();
+    };
+    timeout.Start();
+    Application.Run(app);
+    timeout.Stop();
+    var text = File.Exists(report) ? File.ReadAllText(report) : "FAIL no se escribió el informe";
+    return text.StartsWith("PASS ") ? 0 : 1;
+  }
+
   [STAThread] static int Main(string[] args) {
+    if (args.Length == 2 && args[0] == "--agenttest") return AgentTest(args[1]);
     if (args.Length == 2 && args[0] == "--permtest") return PermissionTest(args[1]);
     if (args.Length == 2 && args[0] == "--voicetest") return VoiceTest(args[1]);
+    if (args.Length == 2 && args[0] == "--mictest") return MicTest(args[1]);
     Native.SetProcessDPIAware();
     Application.EnableVisualStyles();
     if (args.Length == 2 && args[0] == "--selftest") return new App().SelfTest(args[1]);

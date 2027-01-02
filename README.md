@@ -262,7 +262,7 @@ ffmpeg -i sample.wav -ar 16000 -ac 1 -sample_fmt s16 /tmp/speech-16k.wav
 python scripts/voice_real_check.py --stt whisper-local --wav /tmp/speech-16k.wav --language es --expected hola
 ```
 
-A microphone test still requires an audio input device. On Windows, `Freefall.exe --voicetest report.txt` exercises the installed System.Speech Spanish recognizer with a synthesized WAV; the microphone path is the F9 push-to-talk flow in `Voice.cs`, and this Linux CI container cannot open a microphone.
+A microphone test still requires an audio input device. On Windows, `Freefall.exe --voicetest report.txt` exercises the installed System.Speech Spanish recognizer with a synthesized WAV. For the real capture path, run `clients/windows/packaging/mic-e2e.ps1 -Exe "$env:ProgramFiles\Freefall\Freefall.exe"` in an interactive session and speak when it starts; it writes the real transcript and returns `SKIP` when no microphone or Spanish recognizer exists. The F9 push-to-talk flow in `Voice.cs` uses the same recognizer. This Linux CI container cannot open a microphone, so it runs only the WAV and synthesized checks.
 
 Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `es-ES`, `ca`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...). A natural pause of up to 850 ms inside one request is kept with it; `vad_hangover_ms` and `vad_max_utterance_s` in `config.toml` adjust the pause and the 30 s dictation cap.
 
@@ -642,6 +642,15 @@ MIT. See [LICENSE](LICENSE).
 The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.
 
 ## Windows agent: projects, commands, plan and memory
+
+### Windows end-to-end checks
+
+The reproducible Windows battery is split by what each layer can prove:
+
+- `tests/test_windows_agent_e2e.py` runs on the Windows Python CI job. It drives the real `Agent` with a scripted model and the real PowerShell executor: disk diagnosis, file create/read/update, command failure and recovery, process start/stop, long jobs with status/wait/cancel, dependent plan steps, recovery after a stalled observation, a blocked critical command and an unverified `done`. These are real OS effects; only the window adapter is a recording stub.
+- `clients/windows/tests/e2e_windows.rs` runs on the Windows Rust CI job against a real Win32 fixture: UI Automation, private capture, screen capture, hooks, drive holds and background typing.
+- `clients/windows/packaging/agent-e2e.ps1` runs after the MSI install. It starts the installed `Freefall.exe --agenttest`, which uses the real brain, the real window, real UI Automation and a scripted model to open Notepad, type, and verify the result. `Freefall.exe --selftest` separately checks the real action layer, and `--voicetest` checks the installed Spanish recognizer with synthesized audio.
+- `clients/windows/packaging/mic-e2e.ps1` is the only check that needs a physical microphone; run it interactively and it reports `SKIP` when the machine has none.
 
 - Projects live in `%USERPROFILE%\Freefall Projects` (`FREEFALL_WORKSPACE` changes it). The file tools cannot leave it; overwritten files are copied to `.freefall-backup`.
 - On Windows, the `run` tool executes PowerShell 5.1 or PowerShell 7 natively as the signed-in user, without requiring Docker/Podman. It can use absolute working directories on any drive accessible to that account; Windows ACLs and UAC still apply, and Freefall does not auto-elevate. Set `FREEFALL_EXECUTION_MODE=container` to force Docker/Podman, or `disabled` to turn command execution off. On non-Windows systems, Docker/Podman remains the isolated execution backend when available.

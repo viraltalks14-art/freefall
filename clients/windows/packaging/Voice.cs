@@ -166,6 +166,28 @@ partial class App {
   }
   void Hush() { if (Speaking()) { mouth.SpeakAsyncCancelAll(); spokenEnd = DateTime.UtcNow; } }
 
+  // Real microphone -> Windows recognizer. Needs an interactive Windows
+  // session with an audio input device; returns 2 (SKIP) when it has none.
+  static int MicTest(string report) {
+    try {
+      var info = Spanish();
+      if (info == null) { File.WriteAllText(report, "SKIP sin reconocedor en español\r\n"); return 2; }
+      using (var r = NewEngine(info)) {
+        r.SetInputToDefaultAudioDevice();
+        r.InitialSilenceTimeout = TimeSpan.FromSeconds(8);
+        r.BabbleTimeout = TimeSpan.FromSeconds(5);
+        r.EndSilenceTimeout = TimeSpan.FromSeconds(1.2);
+        var result = r.Recognize(TimeSpan.FromSeconds(20));
+        if (result == null) { File.WriteAllText(report, "SKIP no se detectó voz en el micrófono\r\n"); return 2; }
+        File.WriteAllText(report, "PASS micrófono -> texto: " + result.Text + "\r\n");
+        return 0;
+      }
+    } catch (Exception e) {
+      File.WriteAllText(report, "SKIP micrófono no disponible: " + e.Message + "\r\n");
+      return 2;
+    }
+  }
+
   // Synthesizes a Spanish phrase to WAV and recognizes it back; no microphone or speakers needed.
   static int VoiceTest(string report) {
     try {

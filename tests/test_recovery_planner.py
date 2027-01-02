@@ -69,6 +69,18 @@ def test_a_repeated_job_probe_can_use_the_real_job_id():
     assert {"action": "job_status", "id": "j1a2b3c4d"} in decision.actions
 
 
+def test_a_running_job_wins_over_an_older_finished_job():
+    ctx = RecoveryContext(
+        task="espera el build",
+        repeated_tools=("job_status",),
+        jobs="j11111111 [en ejecución 3s de 30s] build\nj22222222 [terminado, código 0] anterior",
+        recent=("j22222222 [terminado, código 0] anterior",),
+    )
+    decision = asyncio.run(RecoveryPlanner().propose(ctx))
+    assert {"action": "job_status", "id": "j11111111"} in decision.actions
+    assert decision.actions[0]["id"] == "j11111111"
+
+
 def test_a_recovery_model_can_choose_a_different_capability():
     provider = Script([{"action": "list_files", "path": "."}])
     ctx = RecoveryContext(task="revisa el proyecto", repeated_tools=("files",))

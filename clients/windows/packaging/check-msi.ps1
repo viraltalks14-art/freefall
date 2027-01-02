@@ -22,7 +22,9 @@
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
   # Default: the version in the file name build-msi.ps1 gives it.
-  [string] $Version = ""
+  [string] $Version = "",
+  # Also run the installed Freefall.exe through the real agent with a scripted model.
+  [switch] $AgentE2E
 )
 
 $ErrorActionPreference = "Stop"
@@ -114,6 +116,11 @@ Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
+
+if ($AgentE2E) {
+  $report = Join-Path ([IO.Path]::GetTempPath()) "freefall-agent-e2e.txt"
+  & (Join-Path $PSScriptRoot "agent-e2e.ps1") -Exe (Join-Path $InstallDir "Freefall.exe") -Report $report
+}
 
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")

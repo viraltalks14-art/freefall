@@ -311,4 +311,4 @@ jobs:
           # What the package ships: launchers, Start menu entry, PATH, setup pages.
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
-          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -AgentE2E

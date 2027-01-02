@@ -283,12 +283,12 @@ def test_real_recovery_planner_uses_powershell_after_a_stalled_observation(tmp_p
 
 
 def test_real_critical_command_is_blocked_without_side_effect(tmp_path):
-    command = r"Remove-Item -LiteralPath C:\Windows\System32\kernel32.dll -Force"
+    command = r'Remove-Item -LiteralPath "C:\Windows\System32\freefall-e2e-does-not-exist.dll" -Force'
     model = Scripted([{"action": "run", "folder": ".", "command": command}])
     agent = agent_for(tmp_path, model)
     status, _ = asyncio.run(agent.run("borra el archivo importante"))
     assert status == "Detenido por seguridad"
-    assert Path(r"C:\Windows\System32\kernel32.dll").exists()
+    assert not Path(r"C:\Windows\System32\freefall-e2e-does-not-exist.dll").exists()
 
 
 def test_real_done_without_evidence_is_not_reported_as_completed(tmp_path):

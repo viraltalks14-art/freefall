@@ -276,7 +276,7 @@ class RecoveryPlanner:
             if url:
                 candidates.append({"action": "read", "url": url})
             candidates.append({"action": "search", "query": ctx.task[:240]})
-        job = _first_job(ctx.recent + (ctx.jobs,))
+        job = _first_job((ctx.jobs, *ctx.recent))
         if job and (ctx.repeated_tools or _RUNNING.search(ctx.jobs)):
             # A read-only probe is often the missing observation when the
             # repeated call belongs to a background job. It is also the safe
@@ -320,11 +320,17 @@ def _blocked_steps(plan: str) -> list[str]:
 
 
 def _first_job(text: Iterable[str]) -> str:
+    """The running job wins over an older finished one in the same evidence."""
+    fallback = ""
     for value in text:
-        match = _JOB_ID.search(str(value))
-        if match:
-            return match.group(0)
-    return ""
+        for line in str(value).splitlines():
+            match = _JOB_ID.search(line)
+            if match is None:
+                continue
+            if _RUNNING.search(line):
+                return match.group(0)
+            fallback = fallback or match.group(0)
+    return fallback
 
 
 def _large_files_command(folder: str) -> str:

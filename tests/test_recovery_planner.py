@@ -58,6 +58,16 @@ def test_a_blocked_plan_step_is_reopened_by_recovery():
     assert decision.actions[0]["status"] == "pending"
 
 
+def test_a_repeated_job_probe_can_use_the_real_job_id():
+    ctx = RecoveryContext(
+        task="espera el build",
+        repeated_tools=("job_status",),
+        jobs="j1a2b3c4d en ejecución",
+    )
+    decision = asyncio.run(RecoveryPlanner().propose(ctx))
+    assert {"action": "job_status", "id": "j1a2b3c4d"} in decision.actions
+
+
 def test_a_recovery_model_can_choose_a_different_capability():
     provider = Script([{"action": "list_files", "path": "."}])
     ctx = RecoveryContext(task="revisa el proyecto", repeated_tools=("files",))

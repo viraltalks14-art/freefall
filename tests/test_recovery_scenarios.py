@@ -97,3 +97,14 @@ def test_a_recovery_round_is_bounded_when_the_model_keeps_repeating(tmp_path):
     assert status == "Completado parcialmente"
     assert "sin progreso" in text
     assert len(recovery.seen) <= 2
+
+
+def test_recovery_cannot_bypass_a_blocked_critical_action(tmp_path):
+    critical = {"action": "run", "command": r"Remove-Item C:\Windows\System32\x.dll -Force", "folder": "."}
+    main = Main([critical])
+    recovery = Recovery([critical])
+    workspace = StubWorkspace(tmp_path / "ws")
+    agent = Agent(main, window, workspace=workspace, recovery_provider=recovery, active=lambda: True)
+    status, _ = asyncio.run(agent.run("limpia el disco"))
+    assert status == "Detenido por seguridad"
+    assert workspace.commands == []

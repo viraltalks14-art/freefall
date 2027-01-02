@@ -24,13 +24,23 @@ from .memory import Memory
 from .browser import Browser
 from .plan import Plan
 from .recovery import advice, classify_failure
+from .recovery_planner import RecoveryContext, RecoveryPlanner
 from .risk import HIGH, classify, injected
-from .toolcalls import action_from_call, assistant_message, is_native, strip_metadata, tool_result_message, tool_specs
+from .toolcalls import (
+    action_from_call,
+    assistant_message,
+    is_native,
+    parse_actions,
+    strip_metadata,
+    tool_result_message,
+    tool_specs,
+)
 from .types import Frame, Message, ToolCall
 from .verification import verify as verify_local
 from .workspace import Workspace
 
 MAX_STEPS = 60
+MAX_RECOVERY_ROUNDS = 2
 ACTIONS = DESKTOP_ACTIONS
 
 SYSTEM = """You are Freefall, an agent that operates the user's Windows PC. The user writes casual Spanish
@@ -215,22 +225,6 @@ def risk_of(action: dict, ctx: dict) -> str | None:
     return risk.reason if risk.level == HIGH else None
 
 
-def parse_actions(text: str) -> list[dict]:
-    """Every JSON object with an "action" in the model's reply, in order."""
-    out, i, decoder = [], 0, json.JSONDecoder()
-    while (i := text.find("{", i)) >= 0:
-        try:
-            obj, i = decoder.raw_decode(text, i)
-        except ValueError:
-            i += 1
-            continue
-        if isinstance(obj, dict) and "action" in obj:
-            out.append(obj)
-        elif isinstance(obj, list):
-            out.extend(item for item in obj if isinstance(item, dict) and "action" in item)
-    return out
-
-
 def clip(text: object, limit: int = 1800, head: int = 600) -> str:
     """Head and tail of a tool result: long command errors live at the end."""
     value = str(text or "")
@@ -257,6 +251,7 @@ class Agent:
         journal: journal_module.Journal | None = None,
         objectives=None,
         on_progress=None,
+        recovery_provider=None,
     ):
         self.provider = provider
         self.request = request  # async (message) -> reply dict from the window
@@ -283,6 +278,14 @@ class Agent:
         )
         self.objectives = objectives  # optional persistent objective-job runner
         self.on_progress = on_progress  # optional checkpoint sink for a background job
+        # A separate planner can choose the next method without relying on the
+        # main model to obey the strategy prompt. It only proposes actions;
+        # the normal validation and policy still run every one of them.
+        self.recovery_planner = RecoveryPlanner(recovery_provider)
+        self._recovery_actions: list[dict] = []
+        self._recovery_forbidden: set[str] = set()
+        self._recovery_rounds = 0
+        self._next_recovery_stall = STRATEGY_AFTER
         self.task_id = ""  # scope of this objective for job evidence
         self.resume_note = ""
         self.recovery_note = ""  # prior attempt's real failure, set by a background job
@@ -463,6 +466,87 @@ class Agent:
                 self.native_history.append(assistant_message(text, calls))
             self._trim_native_history()
         return sent
+
+    async def _turn_actions(self, system: str, user: str, obs: dict):
+        """The recovery planner's action takes precedence for one turn.
+
+        The main model is not asked to obey a prompt when a real alternative
+        has already been selected. The action still goes through the normal
+        checks in the main loop.
+        """
+        if self._recovery_actions:
+            yield self._recovery_actions.pop(0)
+            return
+        async with contextlib.aclosing(self.plan(system, user, obs)) as actions:
+            async for action in actions:
+                yield action
+
+    def _recovery_context(
+        self,
+        task: str,
+        log: list[str],
+        recent_actions: list[dict],
+        repeated_tools: dict[str, int],
+        failures: dict[str, int],
+    ) -> RecoveryContext:
+        return RecoveryContext(
+            task=task,
+            plan=self.steps.render(),
+            pending=tuple(self.steps.pending()) if self.planned else (),
+            criteria=self.steps.criteria_text(),
+            recent=tuple(log[-12:]),
+            recent_actions=tuple(strip_metadata(action) for action in recent_actions[-8:]),
+            repeated_tools=tuple(sorted(repeated_tools)),
+            repeated_signatures=tuple(sorted(self._recovery_forbidden)),
+            failures=tuple(sorted(failures.items())),
+            jobs=clip(self.jobs.render(task_id=self.task_id), 3000, head=1000),
+            objectives=clip(self.objectives.render(task_id=self.task_id), 3000, head=1000)
+            if self.objectives is not None
+            else "",
+            native=self.workspace.native,
+            workspace_root=str(self.workspace.root),
+            last_observation=clip(log[-1] if log else "", 1200),
+            attempt=self._recovery_rounds + 1,
+        )
+
+    async def _propose_recovery(
+        self,
+        task: str,
+        log: list[str],
+        recent_actions: list[dict],
+        repeated_tools: dict[str, int],
+        failures: dict[str, int],
+        stall: int,
+        *,
+        allow_fallback: bool = True,
+    ) -> bool:
+        context = self._recovery_context(task, log, recent_actions, repeated_tools, failures)
+        decision = await self.recovery_planner.propose(
+            context, forbidden=self._recovery_forbidden, allow_fallback=allow_fallback
+        )
+        detail = decision.reason or decision.source
+        if decision.actions:
+            self._recovery_actions = list(decision.actions)
+            self._recovery_rounds += 1
+            self._next_recovery_stall = stall + 2
+            label = "modelo" if decision.source == "model" else "determinista"
+            log.append(
+                f"PLANIFICADOR DE RECUPERACIÓN ({label}): {detail}. "
+                f"Falta: {decision.missing or 'una observación nueva'}."
+            )
+            try:
+                self.journal.record("strategy", "recovery", decision.source, detail)
+            except (OSError, ValueError):
+                pass
+            await self.notify("progress", f"Recuperación: {detail}", decision.actions[0])
+            return True
+        self._next_recovery_stall = NO_PROGRESS_LIMIT
+        log.append(f"PLANIFICADOR DE RECUPERACIÓN: no encontró una alternativa segura ({detail}).")
+        try:
+            self.journal.record("strategy", "recovery", "none", detail)
+        except (OSError, ValueError):
+            pass
+        return False
 
     async def plan(self, system: str, user: str, obs: dict):
         """Yields each complete action as soon as the provider has streamed it.
@@ -1008,7 +1092,12 @@ class Agent:
         return "partial", evidence or "El verificador no aportó evidencia suficiente."
 
     @staticmethod
-    def _strategy_advice(repeated_tools: dict[str, int], failures: dict[str, int], pending: list[str]) -> str:
+    def _strategy_advice(
+        repeated_tools: dict[str, int],
+        failures: dict[str, int],
+        pending: list[str],
+        forbidden: list[str] | None = None,
+    ) -> str:
         """A concrete change of method after a turn made no verifiable progress.
 
         This is deliberately about tool shape, not about one example task:
@@ -1035,6 +1124,11 @@ class Agent:
         if failures:
             repeated = ", ".join(f"{signature[:160]} ({count}x)" for signature, count in sorted(failures.items())[:4])
             lines.append(f"Estas acciones ya fallaron: {repeated}. Cambia argumentos, herramienta o estrategia.")
+        if forbidden:
+            lines.append(
+                "Estas llamadas exactas están bloqueadas temporalmente; no las repitas: "
+                + " | ".join(item[:180] for item in forbidden[:6])
+            )
         if pending:
             lines.append(
                 f"Pasos pendientes del plan: {', '.join(pending[:6])}. Elige uno que puedas verificar; "
@@ -1073,7 +1167,13 @@ class Agent:
         failures: dict[str, int] = {}  # identical action -> times it failed
         observations: dict[str, int] = {}  # action + result -> times it was seen
         repeated_tools: dict[str, int] = {}  # read tool -> times it returned the same result
+        repeated_signatures: dict[str, int] = {}  # exact call -> times it repeated
+        recent_actions: list[dict] = []  # bounded, metadata-free calls for recovery
         strategy_note = ""  # injected once a turn stalls; cleared by real progress
+        self._recovery_actions.clear()
+        self._recovery_forbidden.clear()
+        self._recovery_rounds = 0
+        self._next_recovery_stall = STRATEGY_AFTER
 
         def observation_is_new(kind: str, signature: str, result: object) -> bool:
             """True only when a read/inspection result is new information."""
@@ -1085,6 +1185,7 @@ class Agent:
                 log.append("La misma consulta devolvió el mismo resultado; no cuenta como progreso.")
             if observations[key] > 1:
                 repeated_tools[kind] = repeated_tools.get(kind, 0) + 1
+                repeated_signatures[signature] = repeated_signatures.get(signature, 0) + 1
             return observations[key] == 1
 
         model_errors = stall = bad_turns = auto_verify_tries = 0
@@ -1140,11 +1241,13 @@ class Agent:
                 None,
                 None,
             )
-            async with contextlib.aclosing(self.plan(SYSTEM, user, obs)) as actions:
+            async with contextlib.aclosing(self._turn_actions(SYSTEM, user, obs)) as actions:
                 async for a in actions:
                     count += 1
                     kind = a.get("action")
                     signature = json.dumps(strip_metadata(a), sort_keys=True, ensure_ascii=False)
+                    recent_actions.append(strip_metadata(a))
+                    del recent_actions[:-12]
                     if not self.active():
                         return "Detenido", "Control del escritorio desactivado."
                     if blocked_reason and kind in INPUT_ACTIONS:
@@ -1227,6 +1330,12 @@ class Agent:
                             return "Error", problem
                         bad = problem
                         continue  # other safe actions of the batch can still run
+                    if signature in self._recovery_forbidden:
+                        log.append(
+                            f"{signature[:200]} -> NO REPETIDO: el planificador de recuperación ya la bloqueó; "
+                            "usa otra herramienta o argumentos distintos"
+                        )
+                        continue
                     if signature in self.banned_actions:
                         log.append(
                             f"{signature[:200]} -> NO REPETIDO: ya falló en un intento anterior; usa otro método"
@@ -1447,6 +1556,20 @@ class Agent:
             else:
                 model_errors = 0
             if blocked_reason and not ran_turn:
+                # A refused critical action is not a reason to retry it. A
+                # different, safe alternative can still reach the objective.
+                if self._recovery_rounds < MAX_RECOVERY_ROUNDS and self.recovery_planner.provider is not None:
+                    self._recovery_forbidden = set(repeated_signatures) | set(failures) | set(self.banned_actions)
+                    if await self._propose_recovery(
+                        task,
+                        log,
+                        recent_actions,
+                        repeated_tools,
+                        failures,
+                        max(stall, STRATEGY_AFTER),
+                        allow_fallback=False,
+                    ):
+                        continue
                 return "Detenido por seguridad", blocked_reason
             if bad and not ran_turn:
                 # A malformed or unknown action is a model mistake, not a
@@ -1481,13 +1604,26 @@ class Agent:
             if meaningful or ((self.jobs.running() and self.jobs.output_bytes() > job_bytes) or objective_running):
                 stall = 0
                 strategy_note = ""
+                self._recovery_forbidden.clear()
+                self._next_recovery_stall = STRATEGY_AFTER
             else:
                 stall += 1
                 if stall == STRATEGY_AFTER:
+                    self._recovery_forbidden = set(repeated_signatures) | set(failures) | set(self.banned_actions)
                     strategy_note = self._strategy_advice(
-                        repeated_tools, failures, self.steps.pending() if self.planned else []
+                        repeated_tools,
+                        failures,
+                        self.steps.pending() if self.planned else [],
+                        sorted(self._recovery_forbidden),
                     )
                     log.append("CAMBIO DE ESTRATEGIA: no hubo progreso; probaré otro método y otra herramienta.")
+                if (
+                    stall >= self._next_recovery_stall
+                    and stall < NO_PROGRESS_LIMIT
+                    and self._recovery_rounds < MAX_RECOVERY_ROUNDS
+                ):
+                    if await self._propose_recovery(task, log, recent_actions, repeated_tools, failures, stall):
+                        continue
                 if stall >= NO_PROGRESS_LIMIT:
                     last = clip(log[-1] if log else "", 400)
                     return (
@@ -1575,7 +1711,18 @@ async def serve() -> None:
             return reply
 
     spec = os.environ.get("FREEFALL_PROVIDER") or "chatgpt:default"
-    provider = get_provider(spec, load_config(app_provider=spec))
+    cfg = load_config(app_provider=spec)
+    provider = get_provider(spec, cfg)
+    recovery_spec = os.environ.get("FREEFALL_RECOVERY_PROVIDER") or cfg.recovery_provider
+    if recovery_spec.strip().lower() in {"same", "main", "provider"}:
+        recovery_provider = provider
+    elif recovery_spec.strip().lower() in {"", "off", "none", "disabled"}:
+        recovery_provider = None
+    else:
+        try:
+            recovery_provider = get_provider(recovery_spec, cfg)
+        except Exception:
+            recovery_provider = None
     history = os.environ.get("FREEFALL_HISTORY")
     history_file = Path(history) if history else None
     state_dir = history_file.parent if history_file else Path.cwd()
@@ -1600,6 +1747,7 @@ async def serve() -> None:
             jobs=jobs_module.JobRunner(workspace, folder / "jobs.json", active=active),
             journal=Journal(folder / "journal.json"),
             objectives=None,  # no recursive objective jobs from a background objective
+            recovery_provider=recovery_provider,
         )
         executor.recovery_note = objectives.recovery_context(job)
         executor.banned_actions = set(objectives.failed_actions(job))
@@ -1619,6 +1767,7 @@ async def serve() -> None:
         history_file,
         trusted=trust_store.desktop_authorized,
         objectives=objectives,
+        recovery_provider=recovery_provider,
     )
     send({"type": "ready"})
     send_jobs()

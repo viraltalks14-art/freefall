@@ -17,6 +17,23 @@ from typing import Any, Iterable
 from .actions import ACTION_SPECS, LOCAL_SPECS
 from .types import Message, ToolCall, ToolSpec
 
+
+def parse_actions(text: str) -> list[dict[str, Any]]:
+    """Every JSON object with an "action" in the model's reply, in order."""
+    out, i, decoder = [], 0, json.JSONDecoder()
+    while (i := text.find("{", i)) >= 0:
+        try:
+            obj, i = decoder.raw_decode(text, i)
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(obj, dict) and "action" in obj:
+            out.append(obj)
+        elif isinstance(obj, list):
+            out.extend(item for item in obj if isinstance(item, dict) and "action" in item)
+    return out
+
+
 # Actions handled by Agent before `actions.validate`: control flow, not tools
 # with side effects, but the model must be able to call them natively too.
 CONTROL_SPECS: dict[str, dict[str, Any]] = {

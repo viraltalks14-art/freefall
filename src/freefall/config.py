@@ -103,6 +103,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
+        "recovery_provider",
         "stt",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
@@ -187,6 +188,10 @@ DRIVE_MAX_TURNS = 10
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
     decider: str = "openai:gpt-6-luna"
+    # A separate planner for recovery turns: "same" reuses `provider`, "" or
+    # "off" uses the deterministic recovery selector only, and any provider
+    # spec (for example a cheaper local model) runs the recovery prompt there.
+    recovery_provider: str = "same"
     dry_run: bool = True
 
     # capture

@@ -255,6 +255,15 @@ whisper.cpp/build/bin/whisper-server --host 127.0.0.1 --port 8178 \
 freefall doctor --stt whisper-local --stt-language es   # does the local server answer?
 ```
 
+To validate a real transcription without a microphone, record or convert a mono 16-bit WAV and send its actual PCM through the configured backend. The script prints `PASS`/`FAIL` and the transcript, so a CI or a Windows machine can reproduce it:
+
+```bash
+ffmpeg -i sample.wav -ar 16000 -ac 1 -sample_fmt s16 /tmp/speech-16k.wav
+python scripts/voice_real_check.py --stt whisper-local --wav /tmp/speech-16k.wav --language es --expected hola
+```
+
+A microphone test still requires an audio input device. On Windows, `Freefall.exe --voicetest report.txt` exercises the installed System.Speech Spanish recognizer with a synthesized WAV; the microphone path is the F9 push-to-talk flow in `Voice.cs`, and this Linux CI container cannot open a microphone.
+
 Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `es-ES`, `ca`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...). A natural pause of up to 850 ms inside one request is kept with it; `vad_hangover_ms` and `vad_max_utterance_s` in `config.toml` adjust the pause and the 30 s dictation cap.
 
 Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never change the central safety policy. Up to 10 apps, 5 notes each; stored in `~/.freefall/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
@@ -305,6 +314,17 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 ```bash
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
+
+When a task stops making progress, Freefall does not only ask the same model to try harder. A recovery planner blocks the exact calls that repeated or failed, inspects the objective and plan, and proposes a different action. It can use the same model by default, or a cheaper/local model just for recovery, without adding a paid dependency:
+
+```toml
+# ~/.config/freefall/config.toml
+recovery_provider = "same"                 # default: reuse provider
+# recovery_provider = "ollama:qwen2.5"     # local recovery planner
+# recovery_provider = "off"                # deterministic alternatives only
+```
+
+`FREEFALL_RECOVERY_PROVIDER` overrides the setting for a brain you start yourself. Every recovery action still goes through the same action validation, risk policy and authorisation as a normal action; a blocked critical operation is never retried or bypassed by recovery.
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 

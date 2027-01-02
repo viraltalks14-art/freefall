@@ -9,6 +9,7 @@ import asyncio
 import json
 
 from freefall.agent import Agent
+from freefall.plan import Plan
 from freefall.workspace import Workspace
 
 
@@ -108,3 +109,34 @@ def test_recovery_cannot_bypass_a_blocked_critical_action(tmp_path):
     status, _ = asyncio.run(agent.run("limpia el disco"))
     assert status == "Detenido por seguridad"
     assert workspace.commands == []
+
+
+def test_recovery_reopens_a_blocked_plan_step(tmp_path):
+    task = "repara el proyecto y ejecuta las pruebas"
+    plan = Plan(tmp_path / "tasks.json")
+    plan.begin(task)
+    plan.set("fix||corregir la prueba que falla", task, "la prueba pasa")
+    for _ in range(3):
+        plan.update("fix", "failed", "la prueba sigue fallando", True)
+    assert plan.data["steps"]["fix"]["status"] == "blocked"
+    main = Main(*([[{"action": "files", "folder": "documents"}]] * 8), [{"action": "reply", "text": "sigo"}])
+    recovery = Recovery(
+        [
+            {
+                "action": "step",
+                "id": "fix",
+                "status": "pending",
+                "evidence": "recovery: ejecutar la prueba con otro comando",
+            }
+        ]
+    )
+    agent = Agent(
+        main,
+        window,
+        workspace=Workspace(tmp_path / "ws", engine=[]),
+        plan=plan,
+        recovery_provider=recovery,
+        active=lambda: True,
+    )
+    asyncio.run(agent.run(task))
+    assert plan.data["steps"]["fix"]["status"] == "pending"

@@ -504,6 +504,7 @@ class Agent:
             if self.objectives is not None
             else "",
             native=self.workspace.native,
+            execution_available=bool(self.workspace.native or self.workspace.engine),
             workspace_root=str(self.workspace.root),
             last_observation=clip(log[-1] if log else "", 1200),
             attempt=self._recovery_rounds + 1,

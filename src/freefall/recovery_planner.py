@@ -99,6 +99,7 @@ class RecoveryContext:
     jobs: str = ""
     objectives: str = ""
     native: bool = False
+    execution_available: bool = False
     workspace_root: str = ""
     last_observation: str = ""
     attempt: int = 1
@@ -247,18 +248,21 @@ class RecoveryPlanner:
                 }
             )
         if _STORAGE.search(text):
-            candidates.append(
-                {
-                    "action": "run",
-                    "folder": ".",
-                    "command": (
-                        "Get-PSDrive -PSProvider FileSystem | "
-                        "Select-Object Name, @{N='UsedGB';E={[math]::Round($_.Used/1GB,1)}}, "
-                        "@{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}} | Format-Table -AutoSize"
-                    ),
-                }
-            )
-            candidates.append({"action": "run", "folder": ".", "command": _large_files_command(folder)})
+            if ctx.native or ctx.execution_available:
+                candidates.append(
+                    {
+                        "action": "run",
+                        "folder": ".",
+                        "command": (
+                            "Get-PSDrive -PSProvider FileSystem | "
+                            "Select-Object Name, @{N='UsedGB';E={[math]::Round($_.Used/1GB,1)}}, "
+                            "@{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}} | Format-Table -AutoSize"
+                        ),
+                    }
+                )
+                candidates.append({"action": "run", "folder": ".", "command": _large_files_command(folder)})
+            else:
+                candidates.append({"action": "list_files", "path": _last_path(ctx) or "."})
         if _PROJECT.search(text):
             path = _last_path(ctx) or "."
             candidates.append({"action": "project_inspect", "path": path})

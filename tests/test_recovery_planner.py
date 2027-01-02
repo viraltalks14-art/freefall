@@ -37,6 +37,7 @@ def test_the_deterministic_planner_uses_the_objective_and_blocks_the_repeated_ca
         recent_actions=(repeated,),
         repeated_tools=("files",),
         repeated_signatures=(signature(repeated),),
+        native=True,
     )
     decision = asyncio.run(RecoveryPlanner().propose(ctx, forbidden={signature(repeated)}))
     assert decision.source == "deterministic"

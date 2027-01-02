@@ -427,7 +427,16 @@ partial class App : Form {
       // Full agent end to end: the real brain, model script, policy, PowerShell
       // and desktop all ran. Report the evidence instead of hiding a failure.
       var report = agentReport; agentReport = null;
-      try { File.WriteAllText(report, (status == "Completado y verificado" ? "PASS " : "FAIL ") + status + "\r\n" + text); }
+      // Do not trust the scripted verdict alone: read the real Notepad text.
+      var observed = AgentTestText();
+      var ok = status == "Completado y verificado" && observed.Contains("hola desde el agente");
+      try {
+        File.WriteAllText(
+          report,
+          (ok ? "PASS " : "FAIL ") + status + "\r\n" + text +
+          "\r\ncomprobación independiente del texto: " + (observed == "" ? "(no se pudo leer)" : observed)
+        );
+      }
       catch (IOException) { }
       UI(delegate { Application.ExitThread(); });
       return;
@@ -886,6 +895,28 @@ partial class App : Form {
     worker.SetApartmentState(ApartmentState.MTA);
     worker.Start(); Application.Run();
     return failures == 0 ? 0 : 1;
+  }
+
+  static string AgentTestText() {
+    try {
+      var focused = Str(FocusedInfo(), "value");
+      if (focused.Contains("hola desde el agente")) return focused;
+    } catch (Exception) { }
+    foreach (var window in Windows()) {
+      var title = Plain(Title(window));
+      if (!title.Contains("bloc de notas") && !title.Contains("notepad") && !Plain(ProcessName(window)).Contains("notepad")) continue;
+      try {
+        var condition = new OrCondition(
+          new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
+          new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)
+        );
+        foreach (AutomationElement e in AutomationElement.FromHandle(window).FindAll(TreeScope.Descendants, condition)) {
+          var text = Value(e);
+          if (text.Contains("hola desde el agente")) return text;
+        }
+      } catch (Exception) { }
+    }
+    return "";
   }
 
   static int AgentTest(string report) {

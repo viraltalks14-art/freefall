@@ -897,7 +897,7 @@ partial class App : Form {
     return failures == 0 ? 0 : 1;
   }
 
-  static string AgentTestText() {
+  string AgentTestText() {
     try {
       var focused = Str(FocusedInfo(), "value");
       if (focused.Contains("hola desde el agente")) return focused;

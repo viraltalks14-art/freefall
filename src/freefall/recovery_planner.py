@@ -64,6 +64,7 @@ _WEB = re.compile(
 )
 _URL = re.compile(r"https?://[^\s\"'<>)]+", re.IGNORECASE)
 _JOB_ID = re.compile(r"\bj[0-9a-f]{8}\b")
+_RUNNING = re.compile(r"\b(en ejecución|running|pendiente|queued)\b", re.IGNORECASE)
 
 _RECOVERY_SYSTEM = """Eres el planificador de recuperación de Freefall. El modelo principal
 se ha quedado sin progreso. No eres el agente principal y no puedes terminar el
@@ -271,12 +272,12 @@ class RecoveryPlanner:
             if url:
                 candidates.append({"action": "read", "url": url})
             candidates.append({"action": "search", "query": ctx.task[:240]})
-        if ctx.repeated_tools:
+        job = _first_job(ctx.recent + (ctx.jobs,))
+        if job and (ctx.repeated_tools or _RUNNING.search(ctx.jobs)):
             # A read-only probe is often the missing observation when the
-            # repeated call belongs to a background job.
-            job = _first_job(ctx.recent + (ctx.jobs,))
-            if job:
-                candidates.append({"action": "job_status", "id": job})
+            # repeated call belongs to a background job. It is also the safe
+            # first move when a long job is still running.
+            candidates.insert(0, {"action": "job_status", "id": job})
         return [action for action in candidates if signature(action) not in blocked]
 
 
